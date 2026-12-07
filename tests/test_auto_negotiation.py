@@ -280,12 +280,35 @@ def test_fallback_messages_are_short_and_deterministic():
             assert not any(w in text for w in ("上限", "最低", "より下げ", "まで下げ", "までお下げ", "精一杯", "までしか", "まででしたら")), text
 
 
-def test_seed_changes_with_each_attempt(client, users, monkeypatch):
-    """乱数の種は「商品・買い手・何回目か」から作る。同じ買い手がやり直すたびに、歩み寄る幅が変わる。"""
+def _amounts(rounds):
+    return [(r["buyer_offer"], r["seller_ask"]) for r in rounds]
+
+
+def test_buyer_cannot_replay_the_negotiation_to_find_the_floor(client, users):
+    """買い手が知っている値(商品 id・自分の id・何回目か)から同じ乱数を作って、最低価格を当てる攻撃ができないこと。
+
+    直す前は、乱数の種が「商品 id:買い手 id:回数」だった。買い手は手元で同じ規則を回し、返ってきた提示額と
+    ぴったり合う最低価格を探せば、最低価格を言い当てられた(2026-12-07 のレビューで見つかった)。"""
+    item = _create(client, users, price=500_000, min_price=400_000)
+    me = client.get("/me", headers=users["bob"]).json()["id"]
+    for attempt in (1, 2, 3):
+        seen = _amounts(_negotiate(client, users["bob"], item["id"], 300_000).json()["rounds"])  # 不成立(上限 < 最低価格)
+        guessed_seed = f"{item['id']}:{me}:{attempt}"
+        hits = [floor for floor in range(300_100, 500_001, 100)
+                if _amounts(negotiation_rule.negotiate(500_000, floor, 300_000, seed=guessed_seed)["rounds"]) == seen]
+        assert hits == [], f"{attempt} 回目:買い手が最低価格を {hits} に絞れた(本当の最低価格は 400000)"
+
+
+def test_seed_is_made_by_the_server_and_never_repeats(client, users, monkeypatch):
+    """乱数の種はサーバーだけが作る。商品・買い手の id を含まず、同じ人がやり直しても毎回ちがう。"""
     seeds, real = [], negotiation_rule.negotiate
     monkeypatch.setattr(negotiation_rule, "negotiate", lambda p, f, m, seed: seeds.append(seed) or real(p, f, m, seed))
     item = _create(client, users)
+    ids = [item["id"]] + [client.get("/me", headers=users[name]).json()["id"] for name in ("bob", "carol")]
     _negotiate(client, users["bob"], item["id"], 3000)
     _negotiate(client, users["bob"], item["id"], 3000)
     _negotiate(client, users["carol"], item["id"], 3000)
-    assert len(set(seeds)) == 3 and all(item["id"] in s for s in seeds) and seeds[0].endswith(":1") and seeds[1].endswith(":2")
+    assert len(set(seeds)) == 3
+    for seed in seeds:
+        assert isinstance(seed, str) and len(seed) >= 32  # 128 ビット以上(16 進で 32 文字以上)
+        assert not any(i in seed for i in ids)
