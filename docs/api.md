@@ -52,6 +52,7 @@
 | POST | /images | ✔ | multipart/form-data、フィールド名 `file` | 201 `{id, url, content_type}`(下の「写真」) |
 | GET | /images/{id} | — | | 画像のバイト列。無ければ 404 code=image_not_found |
 | POST | /ai/describe-image | ✔ | `{image_id}` | `{title, category, condition, brand, description, source}`(下の「写真」) |
+| POST | /ai/negotiation-preview | — | `{list_price, min_price, max_price}`(どれも 1〜9,999,999 の整数) | 規則の試し台の結果(下の「規則の試し台」)。min_price > list_price は 422 code=invalid_min_price |
 | POST | /ai/attention | — | `{title, category, condition, brand?, price}` | いつも `{available: false}`(下の「いいねされやすさ」) |
 | GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}}` |
 | GET | /me/notifications | ✔ | query: limit(既定 20、1〜100) | `{unread_count, notifications:[Notification]}` 新しい順 |
@@ -132,6 +133,34 @@
   - 買い手は、上限を変えてやり直すことで、最低価格の範囲を狭められる(成立したら「最低価格は上限以下」、不成立なら「上限より高い」と分かる)。だから 1 商品につき 1 人 5 回までにしている。
   - 買い手の上限ちょうどで合意したとき、買い手は「最低価格は自分の上限以下だった」と分かる。
   - 買い手の最後の提示(4 往復目の `buyer_offer`)は上限そのもの。出品者は記録の一覧でこれを見られる(不成立のときも)。
+
+## 規則の試し台(2026-12-07 追加。ログインなし)
+
+だれでも、自分で入れた 3 つの数字で、AI 同士の価格交渉の規則を何度でも試せる。**本番と同じ `negotiation_rule.negotiate()` を呼ぶ**(`tests/test_negotiation_preview.py` の `test_calls_the_production_rule_with_a_fresh_server_seed`)。
+
+### `POST /ai/negotiation-preview`(認証なし)
+入力 `{"list_price": int, "min_price": int, "max_price": int}`(出品価格・売り手の最低価格・買い手の上限)
+- どれも 1 以上 9,999,999 以下の **整数**(`"5000"` や `5000.0` も受け付けない)。形・範囲の外は標準の 422
+- `min_price > list_price` は 422 `invalid_min_price`(`max_price` は出品価格より高くてもよい。そのときは 1 往復目に出品価格で合意)
+
+返り値 200:
+```json
+{
+  "outcome": "agreed",
+  "agreed_price": 4500,
+  "list_price": 5000,
+  "rounds": [
+    {"round": 1, "buyer_offer": 3500, "buyer_message": "…", "seller_ask": 4800, "seller_message": "…"}
+  ],
+  "source": "fallback",
+  "rule": "合意の決め方(日本語の文)"
+}
+```
+- `outcome`・`agreed_price`・`rounds` の意味は Negotiation と同じ(上の「AI 同士の価格交渉」の規則そのもの)
+- **DB に書かない・読まない**(本物の商品の最低価格は使わない)。**Gemini を呼ばない**(せりふは定型文なので `source` はいつも `fallback`)
+- 乱数の種はリクエストごとにサーバーで作る(`secrets`)。同じ 3 つの数字でも、歩み寄り方は毎回変わる(合意するかどうかは変わらない)
+- 入れた `min_price`・`max_price` は返り値に入れない
+- 記録しないので `id`・`offer_id`・`created_at`・`buyer` は無い
 
 ## 写真(2026-11-15 追加)
 
