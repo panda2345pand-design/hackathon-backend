@@ -30,7 +30,7 @@
 - 子エージェントを起動するときは、最初の1行に `Read /Users/fugamizutani/.claude/plugins/cache/cursor-plugins/pstack/0.15.51/skills/poteto-mode/worker.md before anything else.` を入れる。
 - **worker.md の上書き**(このリポジトリでは、worker.md より次を優先する):`git push` しない、GitHub に PR を作らない(ローカルのブランチで終え、指揮役が main にまとめる)、本番デプロイしない。
 - よく使うもの:バグ修正=Bug fix プレイブック(元の経路で失敗→成功を見せる)、影響範囲=`/pstack:blast-radius`、別の目のレビュー=`/pstack:interrogate`(3席のうち別ベンダー席は Orca の Codex / Antigravity ワーカーに渡す。指摘は再現コマンドを親が自分で流して確かめたものだけ残す)、長い作業の記録=`/pstack:show-me-your-work`。
-- Codex と Antigravity には pstack は無い。同じ考え方(証拠がなければ完了ではない/書いた本人に採点させない)をこの AGENTS.md の3章で守る。
+- Codex と Antigravity にも pstack の原則24個と blast-radius・tdd・show-me-your-work を入れた(2026-12-07。Codex は `~/.codex/skills`、Antigravity は `~/.gemini/config/skills`。Codex で見えることを確認、Antigravity は枠切れで未確認)。poteto-mode・interrogate など Claude の子エージェント前提のものは入れていない。同じ考え方(証拠がなければ完了ではない/書いた本人に採点させない)はこの AGENTS.md の3章でも守る。
 
 ## 3. 全担当で同じ決まり
 
