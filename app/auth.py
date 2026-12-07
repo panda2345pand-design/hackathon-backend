@@ -1,4 +1,4 @@
-"""認証:Authorization ヘッダーのトークンから「誰か」を決める(コントローラー層の依存関数)。
+"""認証:Authorization ヘッダー(WebSocket では最初のメッセージ)のトークンから「誰か」を決める(コントローラー層の依存関数)。
 
 - AUTH_MODE=firebase(本番):Firebase の ID トークンを、Google の公開鍵で署名検証する。
 - AUTH_MODE=dev(ローカル・テスト):「dev:<uid>」をそのまま信じる。本番では使わない。
@@ -9,7 +9,7 @@ from fastapi import Depends, Header
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import get_db
+from app.db import SessionLocal, get_db
 from app.errors import Unauthorized
 from app.models.entities import User
 from app.repositories import users as users_repo
@@ -38,11 +38,30 @@ def _uid_from_header(authorization: str | None) -> str | None:
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise Unauthorized("Authorization ヘッダーの形が正しくありません")
+    return uid_from_token(token)
+
+
+def uid_from_token(token: str) -> str:
+    """トークンそのもの(Bearer を外したもの)から uid を決める。HTTP のヘッダーと WebSocket の最初のメッセージで同じ検証を使う。"""
     if settings.auth_mode == "dev":
         if not token.startswith("dev:") or len(token) <= 4:
             raise Unauthorized("開発用トークンは dev:<uid> の形です")
         return token[4:]
     return _verify_firebase(token)
+
+
+def user_id_from_token(token: str) -> str:
+    """WebSocket 用:トークンから、登録済みの利用者の id を返す。だめなら Unauthorized / NotFound。
+
+    Depends が使えない(ヘッダーではなく最初のメッセージでトークンが届く)ので、DB のセッションをここで開いて、すぐ閉じる。
+    Firebase の検証と DB の読み取りは待ちが出るので、呼ぶ側はスレッドに逃がす。
+    """
+    uid = uid_from_token(token)
+    db = SessionLocal()
+    try:
+        return users_service.require(db, uid).id
+    finally:
+        db.close()
 
 
 def auth_uid(authorization: str | None = Header(default=None)) -> str:

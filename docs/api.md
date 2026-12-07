@@ -1,4 +1,4 @@
-# Nego API 仕様(契約)v1 — 2026-11-14(2026-11-15:AI 同士の価格交渉・写真・お知らせを追加)
+# Nego API 仕様(契約)v1 — 2026-11-14(2026-11-15:AI 同士の価格交渉・写真・お知らせを追加。2026-12-07:WebSocket を追加)
 
 ベース URL:ローカル `http://localhost:8000`。JSON。日時は ISO 8601。金額は **円(整数)**。
 認証:`Authorization: Bearer <token>`。
@@ -56,6 +56,7 @@
 | GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}}` |
 | GET | /me/notifications | ✔ | query: limit(既定 20、1〜100) | `{unread_count, notifications:[Notification]}` 新しい順 |
 | POST | /me/notifications/read-all | ✔ | | `{unread_count: 0}` |
+| WebSocket | /ws | ✔(最初のメッセージ) | `{type:"auth", token}` | お知らせができた合図(下の「WebSocket」) |
 
 ## クラスタの名前(2026-11-15 追加。既存の項目は変えていない)
 - `label` / `cluster_label`:学習時に自動で付いた英語のラベル(例 `Men: nike / air / max`)。今までどおり。
@@ -170,8 +171,61 @@
 - type: `offer_received`(出品者へ)/ `offer_accepted` `offer_rejected`(買い手へ)/ `item_sold`(出品者へ)/ `auto_negotiation_agreed`(出品者へ。AI が代わりに合意したこと)
 - `offer_rejected` は、出品者がほかの交渉を承諾して自動で断られた買い手にも届く
 - 新しい順。`unread_count` は limit に関係なく未読の全体の数。message の商品名は 30 字で切る
+- お知らせができたことは、WebSocket(下の「WebSocket」)ですぐ知らせる。つないでいない画面は、30 秒ごとにここを読む
 
 ### `POST /me/notifications/read-all`(認証必須)→ `{"unread_count": 0}`
+
+## WebSocket(お知らせの合図。2026-12-07 追加)
+
+お知らせ(上の節)が作られたとき、宛先の利用者がつないでいれば、「新しいお知らせがある」という合図をすぐ送る。
+REST の API は何も変えていない。WebSocket が使えなくても、画面は今までどおり `GET /me/notifications` を 30 秒ごとに読んで動く。
+
+### URL
+- `ws://localhost:8000/ws`(本番は `wss://<API のホスト>/ws`)。URL にトークンやクエリは付けない(付けても見ない)。
+
+### 認証(つないでから最初のメッセージで送る)
+1. 画面がつなぐ。サーバーは、ページの出どころ(`Origin` ヘッダー)を CORS と同じ設定(`CORS_ORIGINS`・`CORS_ORIGIN_REGEX`)で確かめる。
+   許可していない出どころは、つなぐ段階で断る(HTTP 403)。`Origin` が無い接続(ブラウザ以外)は通す
+2. 画面が 10 秒以内に `{"type": "auth", "token": "<token>"}` を送る。token は REST の `Authorization: Bearer <token>` と同じもの
+   (本番 = Firebase の ID トークン、開発 = `dev:<uid>`)。検証の中身も REST と同じ(`app/auth.py`)
+3. 通れば、サーバーが `{"type": "ready"}` を返す。これ以後、合図が届く
+4. 通らなければ(トークンが無い・正しくない・10 秒以内に届かない・利用者登録がまだ・最初のメッセージが auth でない)、
+   サーバーは番号 **4401** で切る。何も届かない
+
+トークンを URL に入れない理由:URL はサーバーやプロキシのログに残る。ブラウザの WebSocket は `Authorization` ヘッダーを付けられないので、最初のメッセージで受け取る。
+
+### サーバーから届くメッセージ
+| メッセージ | いつ |
+|---|---|
+| `{"type": "ready"}` | 認証が通ったとき(1 回) |
+| `{"type": "notification", "notification_type": "offer_received", "item_id": "…"}` | 自分あてのお知らせが作られ、**DB に commit できた後** |
+| `{"type": "pong"}` | 画面が `{"type": "ping"}` を送ったとき |
+
+- `notification_type` は Notification の `type` と同じ(`offer_received` / `offer_accepted` / `offer_rejected` / `item_sold` / `auto_negotiation_agreed`)。`item_id` はその商品
+- **文や金額は入れない。** 合図を受けた画面が `GET /me/notifications`(と、開いている商品のデータ)を読み直す。正しい内容は、いつも REST の応答
+- 同じ人が複数の画面(タブ・端末)でつないでいれば、全部に届く。他人あての合図は届かない
+- commit の前には送らない。rollback した出来事(売り切れで失敗した購入など)は送らない
+- AI 同士の価格交渉が不成立のときは、お知らせを作らないので、合図も無い
+
+### 画面から送れるメッセージ
+- `{"type": "auth", "token": "…"}`(最初の 1 回)
+- `{"type": "ping"}`(つながっているかの確認。サーバーは `pong` を返す)
+- それ以外は無視する。1 メッセージは 8,192 字まで
+
+### 切れたときの扱い
+| 切れ方 | 番号 | 画面がすること |
+|---|---|---|
+| 認証が通らない | 4401 | 待ち時間をのばしながらつなぎ直す(トークンを取り直して送る) |
+| サーバー全体の同時接続が上限(50 本)に達している | 4429 | 30 秒待ってつなぎ直す |
+| 本番(Cloud Run)が 1 本の接続を最長 5 分(リクエストの制限時間 300 秒)で切る・通信が切れた・サーバーの再起動 | 1006 など | 1 秒後につなぎ直す。失敗が続いたら 2 → 5 → 10 → 30 秒と待ち時間をのばす |
+
+- つなぎ直すたびに、認証をやり直す(だから、切れた Firebase のトークンで居続けることは、本番では最長 5 分)
+- **切れているあいだの合図は、あとから届かない(ためておかない)。** 画面は、`ready` を受け取ったら 1 回 `GET /me/notifications` を読み、
+  つながっていないあいだは 30 秒ごとに読む。お知らせそのものは DB にあるので、取りこぼさない
+- 同時接続の上限を 50 本にしている理由:Cloud Run は WebSocket 1 本を「処理中のリクエスト 1 つ」と数える(本番は 1 台・同時 80 まで)。
+  WebSocket だけで枠を使い切らないよう、残りを REST のために空けている。上限を超えた画面は、30 秒ごとの読み込みで動く
+- つながっている人の一覧は、サーバーのプロセスのメモリの中にある。**インスタンスが 2 台以上になると、別の台につながっている人には合図が届かない**
+  (いまの本番は最大 1 台。届かなかった場合も、30 秒ごとの読み込みで追いつく)
 
 ## いいねされやすさ(2本目の教師あり学習。載せていない)
 - モデルを検証した結果、精度が事前の基準に届かなかったので載せていない(test AUC 0.612 < 0.65。[ml/LIKE_REPORT.md](../ml/LIKE_REPORT.md))。

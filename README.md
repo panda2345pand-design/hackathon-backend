@@ -123,7 +123,7 @@ sequenceDiagram
 app/
   main.py          エントリポイント(ルーターを束ねるだけ)
   config.py        設定(環境変数)
-  auth.py          認証(Authorization ヘッダーから「誰か」を決める)
+  auth.py          認証(Authorization ヘッダー、WebSocket では最初のメッセージから「誰か」を決める)
   db.py            DB 接続(SQLAlchemy)
   routers/         ① コントローラー層:HTTP ↔ JSON。処理は書かない
   services/        ② ユースケース層:出品する・購入する・説明文を生成する…
@@ -158,6 +158,7 @@ tests/             pytest
 | AI 同士の価格交渉(金額は規則、せりふは Gemini) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
 | 写真(アップロード・配信・写真から出品の下書き) | `POST /images`, `GET /images/{id}`, `POST /ai/describe-image` | `services/images.py`, `services/ai.py` |
 | お知らせ(アプリ内) | `GET /me/notifications`, `POST /me/notifications/read-all` | `services/notifications.py` |
+| お知らせをすぐ届ける(WebSocket。commit の後にだけ送る) | `WebSocket /ws` | `routers/realtime.py`, `services/realtime.py` |
 | 教師あり学習:価格予測 | `GET /items/{id}/price-estimate`, `POST /ai/price` | `app/ml/predictor.py`, `ml/train_price.py` |
 | 教師なし学習:クラスタリング | `GET /clusters`, `GET /items/{id}/similar` | `app/ml/predictor.py`, `ml/train_cluster.py` |
 | Gemini:説明文・禁止物の審査・交渉の文面 | `POST /ai/describe`, `/ai/check`, `/ai/negotiate` | `services/ai.py` |
@@ -235,6 +236,24 @@ tests/             pytest
 - 写真の種類は、ファイルの先頭のバイト列で決める(`app/services/images.py` の `detect_content_type()`)。リクエストの Content-Type は送る側が自由に書けるので信用しない。
 - `image_ai_generated`(AI が作ったイメージ画像か)は、出品のときに 1 回だけ調べて `items` の列に入れる。一覧のたびに `images` を引かないため。
 
+### 9. お知らせは WebSocket ですぐ届ける。ただし、WebSocket に頼りきらない
+- お知らせ(交渉が届いた・承諾・見送り・売れた・AI 同士の交渉が合意)ができたら、宛先の人の画面へ WebSocket(`/ws`)で合図を送る。
+  画面は合図を受けて、今までの API を読み直す。出品者が商品ページを開いたままでも、AI が合意した結果がその場で出る。
+- **送るのは、DB に commit できた後だけ。** `notifications.notify()` は commit しない作り(出来事と同じトランザクションで保存する)なので、
+  その場では「commit できたら送る」と予約するだけにして、SQLAlchemy のセッションのイベント(`after_commit`)で送る。rollback したら予約を捨てる
+  (`app/services/realtime.py`。`test_nothing_is_sent_before_commit_or_after_rollback`)。
+  なぜ:commit の前に送ると、あとで失敗して取り消された出来事(同時購入で負けた側など)を「売れました」と知らせてしまう。
+  呼び出し側(交渉・購入の処理)は 1 行も変えていない。
+- **合図に中身を入れない。** 送るのは「お知らせの種類と商品の id」だけで、文や金額は REST で読む。
+  合図が届かなくても(切れていた・古い画面)表示が間違うことはなく、遅れるだけ。権限の確認も REST の 1 か所で済む。
+- **トークンを URL に入れない。** ブラウザの WebSocket は Authorization ヘッダーを付けられない。URL に入れるとログに残るので、
+  つないでから最初のメッセージで受け取り、REST と同じ検証を通す。10 秒以内に通らない接続は切る(`app/routers/realtime.py`)。
+- **切れることを前提にする。** Cloud Run はリクエストの制限時間(300 秒)で WebSocket も切る。画面は 1 秒後につなぎ直し、
+  つながった時に 1 回読む。つながっていないあいだは、今までどおり 30 秒ごとに読む(Gemini が止まっても定型文で動くのと同じ考え方)。
+- スレッドの橋渡し:API の処理(`def`)は別スレッドで動き、WebSocket はイベントループの上で動く。commit したスレッドから直接は書けないので、
+  接続ごとのキューに、イベントループ経由で入れる(`loop.call_soon_threadsafe`)。送る係は接続ごとに 1 つ。
+- 仕様は [docs/api.md](docs/api.md) の「WebSocket」。限界(1 台だけ・同時 50 本まで)は下の「正直な限界」。
+
 ## 機械学習
 - データ:MerRec(Mercari US, CC BY-NC 4.0)2023年5月分の4ファイル。出典は [seed/README.md](seed/README.md)。
 - 価格予測:Ridge 回帰(alpha 3.0。タイトルの TF-IDF + カテゴリ・ブランド・状態の one-hot)。テスト 141,614 商品で MAE 34.13 USD(カテゴリ別中央値のベースラインは 45.30 USD)。R² は対数価格で 0.510、実額(USD)で 0.279。
@@ -247,7 +266,7 @@ tests/             pytest
 - 数字の出どころは `models_ml/price_metrics.json`・`models_ml/cluster_info.json`。学習し直しは `python -m ml.train_price` / `python -m ml.train_cluster`(要 `pip install -r ml/requirements-train.txt` と `data/` のデータ)。
 
 ## テストと CI
-- `pytest` で 110 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、写真、お知らせ、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、ウォームアップ)。
+- `pytest` で 130 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、ウォームアップ)。
 - テストは SQLite と `AUTH_MODE=dev` で、Gemini のキーが無い状態で動く(`tests/conftest.py`)。
 - GitHub Actions(`.github/workflows/ci.yml`)が、main への push とプルリクエストごとに `pytest` を実行する。結果はこのページの先頭のバッジ。
 
@@ -258,6 +277,7 @@ tests/             pytest
 - **AI 同士の価格交渉で、相手の限度額をまったく知られないわけではない。** 限度額そのものは表示しないが、買い手は上限を変えてやり直すことで、売り手の最低価格の範囲を狭められる(だから 1 商品につき 1 人 5 回までにしている)。買い手の上限ちょうどで合意したときは、買い手に「最低価格は自分の上限以下だった」と分かる。不成立のときも、出品者は買い手の最後の提示(= 上限)を見られる。
 - **AI 同士の価格交渉の数字(70% から始める・4 往復・売り手が見せる下げ幅は 60〜90% まで・中間で合意)は仮の値。** 実際の交渉データで確かめたものではない。
 - **写真は DB に入れている。** 枚数が増えると DB が重くなる(「設計で決めたこと」の 8)。
+- **WebSocket の合図は、サーバーが 1 台のときだけ確実に届く。** つながっている人の一覧をプロセスのメモリに持っているので、Cloud Run のインスタンスが 2 台以上になると、別の台につながっている人には届かない(その人は 30 秒ごとの読み込みで追いつく)。台数を増やすなら、Redis の Pub/Sub などで台のあいだをつなぐ必要がある。同時につなげるのは 50 本まで(Cloud Run が WebSocket 1 本を処理中のリクエスト 1 つと数えるため。超えた画面は 30 秒ごとの読み込みで動く)。接続は最長 5 分で切れ、画面がつなぎ直す。
 - **2 本目の教師あり学習(いいねされやすさ)は載せていない。** test AUC 0.612 で、事前に決めた基準 0.65 に届かなかった([ml/LIKE_REPORT.md](ml/LIKE_REPORT.md))。
 - **k=38 の根拠は弱い。** シルエット係数は k を増やすほど上がり続け、参考に測った k=50〜100 のほうが高かった。38 は「画面に出すラベルは 40 個まで」という都合の中で選んだ数。詳しくは [ml/REPORT.md](ml/REPORT.md)。
 - **高い商品で誤差が大きい。** MAE(34.13 USD)は中央絶対誤差(10.50 USD)の約 3.3 倍で、少数の大外れが平均を押し上げている。価格帯別の誤差は測っていない。
@@ -346,3 +366,6 @@ DATABASE_URL='mysql+pymysql://u:p@localhost/nego' alembic upgrade head --sql
 gcloud run deploy hackathon-backend --source . --region asia-northeast1 --allow-unauthenticated
 ```
 環境変数(DATABASE_URL, GEMINI_API_KEY など)は Cloud Run のサービス設定で渡す。`.env` はコミットしない。
+
+WebSocket(`/ws`)は、Cloud Run の設定を変えなくても動く作りにしてある(最大 1 台・同時 80・制限時間 300 秒のまま。5 分で切れたら画面がつなぎ直す)。
+最大インスタンス数を 2 以上にすると、合図が届かない画面が出る(「正直な限界」)。
