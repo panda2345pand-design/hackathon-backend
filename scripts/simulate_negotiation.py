@@ -423,9 +423,8 @@ def simulate() -> dict:
         "generated_by": "scripts/simulate_negotiation.py",
         "runs_per_condition": RUNS, "secrecy_runs_per_condition": SECRECY_RUNS, "base_seed": BASE_SEED,
         "prices": PRICES, "unit": UNIT,
-        "rule": {"rounds": rule.ROUNDS, "start_percent": rule.START_PERCENT,
-                 "seller_last_step": [rule.SELLER_LAST_STEP_MIN, rule.SELLER_LAST_STEP_MAX],
-                 "settle_share": list(rule.SETTLE_SHARE)},
+        # どの規則で測ったか(数字の一覧と指紋)。API は、いまの規則と違えばこの成績を出さない
+        "rule": {**rule.constants(), "fingerprint": rule.fingerprint()},
         "variants": VARIANTS, "before": "before", "after": CHOSEN, "selection": selection,
         "conditions": conditions,
     }

@@ -90,7 +90,8 @@ def test_seed_known_buyer_pins_the_floor():
 def test_bundled_numbers_are_current():
     """同梱の成績表が、いまの規則で測り直した数字と同じ(規則を変えたら測り直すこと:python -m scripts.simulate_negotiation)。"""
     bundled = json.loads(sim.JSON_PATH.read_text(encoding="utf-8"))
-    assert bundled["rule"]["settle_share"] == list(negotiation_rule.SETTLE_SHARE) and bundled["after"] == sim.CHOSEN
+    assert bundled["rule"] == {**negotiation_rule.constants(), "fingerprint": negotiation_rule.fingerprint()}
+    assert bundled["after"] == sim.CHOSEN
     assert bundled["runs_per_condition"] >= 10000
     assert [c["key"] for c in bundled["conditions"]] == [c["key"] for c in sim.CONDITIONS]
     for i, condition in enumerate(sim.CONDITIONS):
@@ -139,4 +140,19 @@ def test_report_is_hidden_when_numbers_are_for_another_rule(monkeypatch, tmp_pat
     negotiation_report.summary.cache_clear()
     monkeypatch.undo()
     assert negotiation_report.summary()["available"] is True
+    negotiation_report.summary.cache_clear()
+
+
+def test_report_is_hidden_when_any_part_of_the_rule_changed(monkeypatch):
+    """成績表は、測ったときの規則といまの規則が同じときだけ出す。位置の範囲だけでなく、どの定数を変えても・計算の中身を変えても隠す。
+    (はじめは位置の範囲 SETTLE_SHARE しか比べていなかったので、ほかの定数を変えても古い成績を「いまの成績」として返した。レビューで見つかった)"""
+    changes = [("START_PERCENT", 60), ("ROUNDS", 5), ("SELLER_LAST_STEP_MIN", 0.5), ("SELLER_LAST_STEP_MAX", 0.95), ("UNIT", 10),
+               ("SETTLE_SHARE", (0.4, 0.6)), ("settle_price", lambda floor, ceiling, share: ceiling)]
+    for name, value in changes:
+        negotiation_report.summary.cache_clear()
+        monkeypatch.setattr(negotiation_rule, name, value)
+        assert negotiation_report.summary() == {"available": False}, name
+        monkeypatch.undo()
+    negotiation_report.summary.cache_clear()
+    assert negotiation_report.summary()["available"] is True  # 元に戻せば、また出る
     negotiation_report.summary.cache_clear()

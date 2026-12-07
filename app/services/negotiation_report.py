@@ -33,7 +33,9 @@ def summary() -> dict:
     """GET /ai/info に載せる形。ファイルが無い・読めない・いまの規則と違う規則で測った数字のときは {"available": False}。"""
     try:
         sim = json.loads(PATH.read_text(encoding="utf-8"))
-        if tuple(sim["rule"]["settle_share"]) != tuple(negotiation_rule.SETTLE_SHARE):
+        # 測ったときの規則と、いまの規則が同じか。規則の数字(往復の数・出発点・丸める単位・売り手の下げ幅・最後の位置)と、
+        # 決まった交渉の結果から作った指紋で比べる。位置の範囲だけを比べていたときは、ほかの数字を変えても古い成績を返した
+        if sim["rule"] != {**negotiation_rule.constants(), "fingerprint": negotiation_rule.fingerprint()}:
             return UNAVAILABLE  # 規則を変えたのに測り直していない。古い数字を、いまの成績として見せない
         conditions = []
         for c in sim["conditions"]:

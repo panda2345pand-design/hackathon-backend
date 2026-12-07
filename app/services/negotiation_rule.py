@@ -23,6 +23,8 @@
 本番の seed は new_seed() が作る、予測できない値(買い手が知っている値から作ると、買い手が同じ乱数を作れてしまう)。
 売り手の提示は切り上げ、最低価格そのものは出さない。
 """
+import hashlib
+import json
 import math
 import random
 import secrets
@@ -121,10 +123,31 @@ def negotiate(price: int, floor: int, max_price: int, seed, settle_share: tuple[
     return {"outcome": AGREED, "agreed_price": agreed, "rounds": rounds}
 
 
+def constants() -> dict:
+    """規則の数字の一覧(成績表に「どの規則で測ったか」を残すため)。"""
+    return {"rounds": ROUNDS, "start_percent": START_PERCENT, "unit": UNIT,
+            "seller_last_step": [SELLER_LAST_STEP_MIN, SELLER_LAST_STEP_MAX], "settle_share": list(SETTLE_SHARE)}
+
+
+def fingerprint() -> str:
+    """いまの規則の指紋。規則の数字と、決まった 60 組の交渉の結果から作る。数字を変えても、計算の中身を変えても、指紋が変わる。
+    同梱の成績表(models_ml/negotiation_sim.json)は、測ったときの指紋を持っている。いまの指紋と違えば、その成績は
+    いまの規則のものではないので、画面に出さない(services/negotiation_report.py)。"""
+    outcomes = []
+    for i in range(60):
+        price = (1500, 3000, 4000, 6500, 12000, 30000)[i % 6]
+        floor = price * (55 + 9 * (i % 5)) // 100      # 出品価格の 55〜91%
+        max_price = price * (50 + 7 * (i % 8)) // 100  # 出品価格の 50〜99%
+        out = negotiate(price, floor, max_price, seed=f"fingerprint:{i}")
+        outcomes.append([out["agreed_price"]] + [[r["buyer_offer"], r["seller_ask"]] for r in out["rounds"]])
+    return hashlib.sha256(json.dumps([constants(), outcomes]).encode()).hexdigest()[:16]
+
+
 def rule_text() -> str:
     """合意の決め方を画面に出すための文。金額(とくに相手の限度額)は入れない。
-    Gemini を呼ばない画面(ログインなしの試し台)にも同じ文を出すので、Gemini の話は「実際の交渉では」と範囲を付けて言う。"""
+    Gemini を呼ばない画面(ログインなしの試し台)にも同じ文を出すので、Gemini の話は「実際の交渉では」と範囲を付けて言う。
+    限度額は「逆算できない」とは言わない(不成立をくり返すと 6〜7 割で言い当てられる。docs/negotiation_report.md)。"""
     return ("合意するかどうかは、買い手の上限が売り手の最低価格以上かどうかだけで決まります。"
-            f"2 つの AI は最大 {ROUNDS} 往復で歩み寄り(歩み寄る幅は、相手の限度額を逆算できないように毎回変えます)、"
+            f"2 つの AI は最大 {ROUNDS} 往復で歩み寄り(歩み寄る幅は毎回変え、相手の限度額を推測しにくくします)、"
             "最後の往復まで進んだときは、最低価格と上限のあいだの金額で合意します。"
             "実際の交渉では、Gemini はせりふだけを書きます。")

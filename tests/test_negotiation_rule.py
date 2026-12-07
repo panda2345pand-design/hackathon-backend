@@ -226,7 +226,24 @@ def test_rule_text():
     """決め方の説明:金額を入れない。成立の条件・幅を毎回変えること・Gemini はせりふだけ、を言う。"""
     text = rule_text()
     assert "¥" not in text and not any(ch.isdigit() for ch in text.replace("2 つ", "").replace("最大 4 往復", ""))
-    assert "上限" in text and "最低価格" in text and "逆算" in text and "Gemini" in text
+    assert "上限" in text and "最低価格" in text and "Gemini" in text
+    # 「逆算できない」とは言わない(不成立をくり返すと言い当てられることがあるので、保証に読める言い方をしない)
+    assert "推測しにくく" in text and "逆算" not in text and "できない" not in text
     assert "最後の往復" in text and "あいだ" in text  # 最後の往復の決め方(2026-12-07 に変えた)
     assert "実際の交渉では、Gemini はせりふだけ" in text  # Gemini を呼ばない試し台にも出る文なので、範囲を付けて言う
     assert text.count("。") == 3
+
+
+def test_fingerprint_changes_with_the_rule(monkeypatch):
+    """規則の指紋:同じ規則なら同じ。規則の数字のどれを変えても、計算の中身を変えても、変わる。"""
+    base = negotiation_rule.fingerprint()
+    assert base == negotiation_rule.fingerprint() and len(base) == 16
+    assert negotiation_rule.constants() == {"rounds": 4, "start_percent": 70, "unit": 100,
+                                            "seller_last_step": [0.6, 0.9], "settle_share": [0.15, 0.85]}
+    changes = [("START_PERCENT", 60), ("ROUNDS", 5), ("SELLER_LAST_STEP_MIN", 0.5), ("SELLER_LAST_STEP_MAX", 0.95), ("UNIT", 10),
+               ("SETTLE_SHARE", (0.4, 0.6)), ("settle_price", lambda floor, ceiling, share: ceiling)]
+    for name, value in changes:
+        monkeypatch.setattr(negotiation_rule, name, value)
+        assert negotiation_rule.fingerprint() != base, name
+        monkeypatch.undo()
+    assert negotiation_rule.fingerprint() == base
