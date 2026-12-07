@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 # 同時につなげる数の上限。Cloud Run は WebSocket 1 本を「処理中のリクエスト 1 つ」と数える(本番は 1 台・同時 80 まで)。
 # WebSocket だけで枠を使い切ると、ふつうの API が通らなくなるので、残りを API のために空けておく。
+# まだ認証していない接続も 1 本と数える(受け入れる前に枠を取る)。認証しない接続をたくさん開いて API の枠を埋める、をさせないため。
 # 上限を超えた画面は 30 秒ごとの取りに行きで動く(機能は止まらない)
 MAX_CONNECTIONS = 50
 QUEUE_SIZE = 100  # 1 本の接続にためておける合図の数。あふれた分は捨てる(画面は取りに行きで追いつく)
@@ -42,34 +43,45 @@ class Connection:
 
 
 class Hub:
-    """つながっている人の一覧。publish は、どのスレッドから呼んでもよい。
+    """つながっている人の一覧と、接続の枠。publish は、どのスレッドから呼んでもよい。
 
     なぜスレッドを気にするか:API の処理(def の関数)は別スレッドで動き、WebSocket はイベントループの上で動く。
     commit したスレッドから WebSocket に直接は書けないので、イベントループに「この合図を queue に入れて」と頼む。
+
+    枠(reserve / release)と一覧(connect / disconnect)は別に数える:
+    枠は「いま開いている WebSocket の数」(認証の前も含む)、一覧は「認証が済んで、合図を受け取れる接続」。
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._by_user: dict[str, set[Connection]] = {}
-        self._count = 0
+        self._slots = 0
 
-    def connect(self, user_id: str) -> Connection | None:
-        """イベントループの上で呼ぶ。上限に達していたら None。"""
+    def reserve(self) -> bool:
+        """接続の枠を 1 つ取る。上限に達していたら False(呼ぶ側は、接続を受け入れずに断る)。取れたら、終わるときに必ず release する。"""
+        with self._lock:
+            if self._slots >= MAX_CONNECTIONS:
+                return False
+            self._slots += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._slots = max(0, self._slots - 1)
+
+    def connect(self, user_id: str) -> Connection:
+        """認証が済んだ接続を一覧に入れる。イベントループの上で呼ぶ(枠は reserve で取ってあること)。"""
         connection = Connection(user_id, asyncio.get_running_loop())
         with self._lock:
-            if self._count >= MAX_CONNECTIONS:
-                return None
             self._by_user.setdefault(user_id, set()).add(connection)
-            self._count += 1
         return connection
 
     def disconnect(self, connection: Connection) -> None:
         with self._lock:
             connections = self._by_user.get(connection.user_id)
-            if not connections or connection not in connections:
+            if not connections:
                 return
             connections.discard(connection)
-            self._count -= 1
             if not connections:
                 del self._by_user[connection.user_id]
 
@@ -87,8 +99,9 @@ class Hub:
         return sent
 
     def count(self) -> int:
+        """いま開いている WebSocket の数(認証の前も含む)。"""
         with self._lock:
-            return self._count
+            return self._slots
 
 
 hub = Hub()

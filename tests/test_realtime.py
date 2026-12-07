@@ -30,6 +30,15 @@ def _nothing_pending(ws) -> None:
     assert ws.receive_json() == {"type": "pong"}
 
 
+def _wait_for_count(expected: int) -> None:
+    """開いている WebSocket の数が expected になるのを待つ(サーバー側の片づけは、別スレッドのイベントループで進む)。"""
+    for _ in range(300):
+        if realtime.hub.count() == expected:
+            return
+        time.sleep(0.01)
+    assert realtime.hub.count() == expected
+
+
 def _closed_with(ws) -> int:
     with pytest.raises(WebSocketDisconnect) as e:
         ws.receive_json()
@@ -58,7 +67,7 @@ def test_unauthorized_is_closed(client, users, first):
     with client.websocket_connect("/ws") as ws:
         ws.send_json(first)
         assert _closed_with(ws) == realtime_router.CLOSE_UNAUTHORIZED
-    assert realtime.hub.count() == 0
+    _wait_for_count(0)
 
 
 def test_not_json_or_binary_is_closed(client, users):
@@ -175,18 +184,51 @@ def test_publish_failure_does_not_break_the_request(client, users, item, monkeyp
 def test_disconnect_is_cleaned_up_and_later_events_are_harmless(client, users, item):
     with _connect(client, "alice"):
         assert realtime.hub.count() == 1
-    for _ in range(100):  # サーバー側の片づけ(別スレッドのイベントループ)を待つ
-        if realtime.hub.count() == 0:
-            break
-        time.sleep(0.01)
-    assert realtime.hub.count() == 0
+    _wait_for_count(0)
     assert client.post(f"/items/{item['id']}/offers", json={"amount": 4200}, headers=users["bob"]).status_code == 201
 
 
-def test_too_many_connections_is_closed_with_4429(client, users, alice_ws, monkeypatch):
+def _refused_without_accept(client) -> None:
+    """つなごうとして、受け入れられずに断られる(握手の段階で断られると、with に入る前に例外になる)。"""
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws"):
+            pytest.fail("上限を超えた接続が受け入れられた")
+
+
+def test_unauthenticated_connections_count_toward_the_limit(client, users, monkeypatch):
+    """認証メッセージを送らない接続も、枠を 1 本使う。上限まで開かれても、超えた分は受け入れない。"""
+    monkeypatch.setattr(realtime, "MAX_CONNECTIONS", 2)
+    with client.websocket_connect("/ws"), client.websocket_connect("/ws"):  # 認証しないまま、開いておく
+        assert realtime.hub.count() == 2
+        for _ in range(3):
+            _refused_without_accept(client)
+        assert realtime.hub.count() == 2  # 断った接続は枠を使わない
+    _wait_for_count(0)
+    with _connect(client, "alice"):  # 枠が空けば、またつなげる
+        assert realtime.hub.count() == 1
+
+
+def test_slot_is_released_when_auth_fails_or_times_out(client, users, monkeypatch):
     monkeypatch.setattr(realtime, "MAX_CONNECTIONS", 1)
-    with client.websocket_connect("/ws") as ws:
-        ws.send_json({"type": "auth", "token": "dev:bob"})
-        assert _closed_with(ws) == realtime_router.CLOSE_TOO_MANY
+    monkeypatch.setattr(realtime_router, "AUTH_TIMEOUT_SECONDS", 0.05)
+    with client.websocket_connect("/ws") as ws:  # 何も送らない → 時間切れ
+        assert _closed_with(ws) == realtime_router.CLOSE_UNAUTHORIZED
+    _wait_for_count(0)
+    with client.websocket_connect("/ws") as ws:  # 正しくないトークン
+        ws.send_json({"type": "auth", "token": "wrong"})
+        assert _closed_with(ws) == realtime_router.CLOSE_UNAUTHORIZED
+    _wait_for_count(0)
+    with _connect(client, "alice"):
+        pass
+
+
+def test_too_many_connections_are_refused_and_existing_ones_stay(client, users, alice_ws, monkeypatch):
+    monkeypatch.setattr(realtime, "MAX_CONNECTIONS", 1)
+    _refused_without_accept(client)
     assert realtime.hub.count() == 1
     _nothing_pending(alice_ws)  # 先につないでいた人はそのまま
+
+
+def test_auth_wait_is_short():
+    """認証していない接続が枠を持てる時間。長くすると、認証しない接続で枠を埋めやすくなる。"""
+    assert realtime_router.AUTH_TIMEOUT_SECONDS <= 5
