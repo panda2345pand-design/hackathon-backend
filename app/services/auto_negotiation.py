@@ -7,6 +7,8 @@
 
 相手の限度額を見せない:売り手の最低価格(items.min_price)と買い手の上限(negotiations.max_price)は、
 本人への返り値にしか入れない(app/schemas の to_detail / to_negotiation)。Gemini にも「限度額」としては渡さない。
+取引ごとの「得」も本人の側だけ:買い手は自分の上限と合意額から、出品者は自分の最低価格と合意額から、画面が引き算で出す
+(出品者へのお知らせの文にも入れる)。2 人の得の合計(上限 − 最低価格)と分け方の割合は、取引ごとには返さない。
 売り手の提示は最低価格まで下げず、歩み寄る幅は毎回変え、乱数の種はサーバーだけが作る(negotiation_rule)。提示の金額から最低価格を
 式で 1 つに決められないようにするため。それでも見当は付く(どこまで知られるかの数字は docs/negotiation_report.md)。
 やりとりの筋:どちらの AI も、限度に達していない限り毎往復かならず歩み寄る(negotiation_rule)。せりふは「動いた / 動けない / 合意 / 不成立」で
@@ -65,7 +67,10 @@ def run(db: Session, buyer: User, item_id: str, max_price: int) -> Negotiation:
         offer = offers_repo.add(db, new_offer(item.id, buyer.id, result["agreed_price"], OFFER_MESSAGE,
                                               negotiation_rule.rule_text(), status=ACCEPTED))
         offer_id = offer.id
-        notifications_service.notify(db, item.seller_id, AUTO_NEGOTIATION_AGREED, item, result["agreed_price"])
+        # 出品者へのお知らせには、出品者本人の得(合意額 − 最低価格)も書く。最低価格は、いま交渉に使った値(あとで変えても、この文は変わらない)。
+        # 買い手への返り値には、最低価格も、2 人の得の合計(上限 − 最低価格)も入れない(上限を知っている買い手が、最低価格を引き算で出せる)
+        notifications_service.notify(db, item.seller_id, AUTO_NEGOTIATION_AGREED, item, result["agreed_price"],
+                                     seller_floor=item.min_price)
     negotiation = negotiations_repo.add(db, new_negotiation(
         item.id, buyer.id, max_price, list_price, result["outcome"], result["agreed_price"],
         json.dumps(rounds, ensure_ascii=False), offer_id, source))

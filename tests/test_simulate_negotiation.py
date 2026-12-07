@@ -194,6 +194,7 @@ def test_bundled_numbers_are_current():
         for key in (bundled["before"], bundled["previous"], bundled["after"]):
             assert sim.measure(condition, _variant(key), cases) == bundled["conditions"][i]["results"][key], (condition["key"], key)
         assert sim.measure_lowball(condition, cases) == bundled["conditions"][i]["lowball"]
+        assert sim.measure_yen(condition, cases) == bundled["conditions"][i]["yen_by_price"]
         if i == 0:  # 探る買い手の数字は、時間がかかるので 1 条件だけ測り直す
             assert sim.measure_probing(condition, cases) == bundled["conditions"][i]["probing"]
     assert sim.measure_reach(sim.CONDITIONS) == bundled["reach"]
@@ -226,6 +227,11 @@ def test_bundled_numbers_keep_the_promises():
         honest, five, ten = condition["lowball"]
         assert honest["no_deal_rate"] == 0 and 0.2 < five["no_deal_rate"] < ten["no_deal_rate"]
         assert five["gain_when_agreed_mean"] > honest["gain_mean"]
+        # 円で見た得(出品価格ごと):合意した組を全部数えていて、高い商品ほど得も大きい。2 人とも 0 円より大きい
+        yen = condition["yen_by_price"]
+        assert [row["list_price"] for row in yen] == sim.PRICES and sum(row["agreed"] for row in yen) == after["agreed"]
+        assert all(row["buyer_gain_yen_mean"] > 0 and row["seller_gain_yen_mean"] > 0 for row in yen)
+        assert yen[0]["buyer_gain_yen_mean"] < yen[-1]["buyer_gain_yen_mean"] and yen[0]["seller_gain_yen_mean"] < yen[-1]["seller_gain_yen_mean"]
     # 直す前の「広め」では、買い手が一度も動かない交渉が 4 割あった(上限が出品価格の 70% 以下の買い手)
     assert bundled["conditions"][2]["results"][bundled["previous"]]["buyer_never_moves_rate"] > 0.4
     # 買い手がどこまで上げるかの値は、候補の中で、半々からいちばん離れた条件の離れ方がいちばん小さいもの
@@ -244,7 +250,7 @@ def test_ai_info_returns_the_report(client):
     for c in report["conditions"]:
         assert set(c) == {"key", "label", "assumption", "runs", "feasible", "agreed", "unsafe", "buyer_saving_mean", "discount_mean",
                           "seller_gain_mean", "seller_share_mean", "at_max_rate", "at_floor_rate", "one_sided_rate", "lowball", "still_rate",
-                          "guess_rate",
+                          "guess_rate", "yen_by_price",
                           "buyer_max_known_rate", "probing"}
         assert c["agreed"] == c["feasible"] and c["unsafe"] == 0 and c["label"] and c["assumption"]
         assert 0 < c["buyer_saving_mean"] < c["discount_mean"] < 0.3 and 0 < c["seller_gain_mean"] < 0.2
@@ -252,6 +258,10 @@ def test_ai_info_returns_the_report(client):
         assert c["one_sided_rate"] < 0.1 < c["at_max_rate"] + c["at_floor_rate"]
         assert [row["cut"] for row in c["lowball"]] == [0.0, 0.05, 0.1] and c["lowball"][0]["no_deal_rate"] == 0
         assert set(c["probing"]) == {"after_1_no_deal", "after_5_no_deals"}
+        assert [row["list_price"] for row in c["yen_by_price"]] == [1500, 3000, 4000, 6500, 12000, 30000]
+        assert all(set(row) == {"list_price", "agreed", "buyer_gain_yen_mean", "seller_gain_yen_mean"} for row in c["yen_by_price"])
+    # 「ふつうの出品」の ¥4,000 の商品:買い手は上限より平均 ¥133 安く、売り手は最低価格より平均 ¥104 高く(画面の例に使う数字)
+    assert report["conditions"][0]["yen_by_price"][2] == {"list_price": 4000, "agreed": 965, "buyer_gain_yen_mean": 133, "seller_gain_yen_mean": 104}
     assert "直す前" not in str(report)  # 直す前の規則との比べは、画面には返さない(開発の記録は docs/negotiation_report.md)
 
 

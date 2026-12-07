@@ -589,6 +589,44 @@
      "gain_mean": 0.029,
      "gain_when_agreed_mean": 0.118
     }
+   ],
+   "yen_by_price": [
+    {
+     "list_price": 1500,
+     "agreed": 879,
+     "buyer_gain_yen_mean": 26,
+     "seller_gain_yen_mean": 36
+    },
+    {
+     "list_price": 3000,
+     "agreed": 930,
+     "buyer_gain_yen_mean": 90,
+     "seller_gain_yen_mean": 72
+    },
+    {
+     "list_price": 4000,
+     "agreed": 965,
+     "buyer_gain_yen_mean": 133,
+     "seller_gain_yen_mean": 104
+    },
+    {
+     "list_price": 6500,
+     "agreed": 923,
+     "buyer_gain_yen_mean": 240,
+     "seller_gain_yen_mean": 163
+    },
+    {
+     "list_price": 12000,
+     "agreed": 892,
+     "buyer_gain_yen_mean": 508,
+     "seller_gain_yen_mean": 292
+    },
+    {
+     "list_price": 30000,
+     "agreed": 875,
+     "buyer_gain_yen_mean": 1293,
+     "seller_gain_yen_mean": 673
+    }
    ]
   },
   {
@@ -990,6 +1028,44 @@
      "gain_mean": 0.01,
      "gain_when_agreed_mean": 0.107
     }
+   ],
+   "yen_by_price": [
+    {
+     "list_price": 1500,
+     "agreed": 1369,
+     "buyer_gain_yen_mean": 6,
+     "seller_gain_yen_mean": 28
+    },
+    {
+     "list_price": 3000,
+     "agreed": 1671,
+     "buyer_gain_yen_mean": 63,
+     "seller_gain_yen_mean": 63
+    },
+    {
+     "list_price": 4000,
+     "agreed": 1554,
+     "buyer_gain_yen_mean": 88,
+     "seller_gain_yen_mean": 85
+    },
+    {
+     "list_price": 6500,
+     "agreed": 1399,
+     "buyer_gain_yen_mean": 146,
+     "seller_gain_yen_mean": 130
+    },
+    {
+     "list_price": 12000,
+     "agreed": 1417,
+     "buyer_gain_yen_mean": 310,
+     "seller_gain_yen_mean": 261
+    },
+    {
+     "list_price": 30000,
+     "agreed": 1404,
+     "buyer_gain_yen_mean": 824,
+     "seller_gain_yen_mean": 639
+    }
    ]
   },
   {
@@ -1390,6 +1466,44 @@
      "no_deal_rate": 0.433,
      "gain_mean": 0.086,
      "gain_when_agreed_mean": 0.153
+    }
+   ],
+   "yen_by_price": [
+    {
+     "list_price": 1500,
+     "agreed": 677,
+     "buyer_gain_yen_mean": 39,
+     "seller_gain_yen_mean": 110
+    },
+    {
+     "list_price": 3000,
+     "agreed": 654,
+     "buyer_gain_yen_mean": 147,
+     "seller_gain_yen_mean": 199
+    },
+    {
+     "list_price": 4000,
+     "agreed": 648,
+     "buyer_gain_yen_mean": 206,
+     "seller_gain_yen_mean": 261
+    },
+    {
+     "list_price": 6500,
+     "agreed": 679,
+     "buyer_gain_yen_mean": 393,
+     "seller_gain_yen_mean": 445
+    },
+    {
+     "list_price": 12000,
+     "agreed": 637,
+     "buyer_gain_yen_mean": 727,
+     "seller_gain_yen_mean": 754
+    },
+    {
+     "list_price": 30000,
+     "agreed": 697,
+     "buyer_gain_yen_mean": 2043,
+     "seller_gain_yen_mean": 2007
     }
    ]
   }

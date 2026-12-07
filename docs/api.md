@@ -162,9 +162,16 @@
 ```
 - `outcome`: `agreed` | `no_deal`。`agreed_price` と `offer_id` は no_deal なら null
 - `max_price`: 買い手本人への返り値にだけ入る(出品者が読むと null)
+- **取引ごとの「得」は、本人の側だけ**(2026-12-08)。得 = 取引しなかった場合と比べた得(買い手は `max_price − agreed_price`、出品者は `agreed_price − 自分の min_price`)。
+  API は新しい項目を足していない。買い手の画面は、自分への返り値の `max_price` と `agreed_price` から引き算する。出品者の画面は、自分にだけ返る
+  商品の `min_price`(`GET /items/{id}`)と `agreed_price` から引き算する(比べるのは、いま設定している最低価格)。
+  売り手の最低価格・2 人の得の合計(上限 − 最低価格)・分け方の割合は、どの返り値にも入れない(合計を買い手に見せると、自分の上限を知っている買い手が最低価格を引き算で出せる。
+  テストは `tests/test_auto_negotiation.py` の `test_agreed_then_purchase_at_agreed_price` が返り値の項目を全部数えている)
 - `source`: せりふの出どころ。`gemini` | `fallback`(Gemini が使えない・返事の形が違う・せりふの金額が違うときの定型文)
 - `buyer`: 契約の案では一覧(GET)だけにあったが、POST の返り値にも入れている(同じ形にするため)
 - 合意したら、同じトランザクションで、既存の offers に `status=accepted, amount=agreed_price` の行を作る(`offer_id`)→ 既存の購入(`POST /items/{id}/purchase`)が合意額で通る。出品者には `auto_negotiation_agreed` のお知らせが届く
+  (文の最後に、出品者本人の得が付く:「…¥4,300 で合意しました(あなたが入れた最低価格 ¥4,000 より ¥300 高い金額です)」。最低価格は、交渉した時点の値。
+  このお知らせは出品者にしか届かない。合意額が最低価格ちょうどなら「…ちょうどの金額です」)
 - エラー(上から順に確かめる): 商品なし 404 `item_not_found` / 自分の商品 403 `own_item` / 売り切れ 409 `sold_out` / 売り手が最低価格を設定していない 409 `auto_negotiation_disabled` /
   この買い手がこの商品ですでに承諾済みの交渉を持っている(出品者が手で承諾したものも含む)409 `already_agreed` / 回数の上限 429 `too_many_negotiations`
 - 不成立のあと、同じ買い手は上限を変えてやり直せる。1 商品につき 1 人 5 回まで(成立・不成立を合わせて数える。6 回目が 429)
@@ -204,6 +211,7 @@
 API の中では計算しない。測り直しは `python -m scripts.simulate_negotiation`。
 返すのは **いまの規則の数字だけ**(買い手・売り手から見て、どんな得があるか)。2026-12-07 の夜までは「直す前(`before`)/直した後(`after`)」を並べて返していたが、
 利用者には要らないのでやめた(開発の記録は [negotiation_report.md](negotiation_report.md) に残してある)。
+2026-12-08 に、円で見た得(`yen_by_price`)を足した。画面の成績表は「限度が重なれば必ず合意 → 取引しなかった場合と比べて 2 人とも得(数直線と円の例)→ 金額は公開した規則が決める → 限界」の順に出す。
 ```json
 {
   "rule": "合意の決め方(日本語の文。交渉の返り値の rule と同じ)",
@@ -223,6 +231,10 @@ API の中では計算しない。測り直しは `python -m scripts.simulate_ne
           {"cut": 0.05, "no_deal_rate": 0.426, "gain_mean": 0.045, "gain_when_agreed_mean": 0.078},
           {"cut": 0.1, "no_deal_rate": 0.755, "gain_mean": 0.029, "gain_when_agreed_mean": 0.118}
         ],
+        "yen_by_price": [
+          {"list_price": 1500, "agreed": 879, "buyer_gain_yen_mean": 26, "seller_gain_yen_mean": 36},
+          {"list_price": 4000, "agreed": 965, "buyer_gain_yen_mean": 133, "seller_gain_yen_mean": 104}
+        ],
         "still_rate": 0.057, "guess_rate": 0.439, "buyer_max_known_rate": 0.0,
         "probing": {"after_1_no_deal": 0.413, "after_5_no_deals": 0.74}
       }
@@ -239,6 +251,9 @@ API の中では計算しない。測り直しは `python -m scripts.simulate_ne
   `one_sided_rate`:分け合える幅が 200 円以上ある組だけで数えた、どちらかが幅を全部取った合意の割合(幅が 100 円しかない組は、100 円きざみなので必ずどちらかが取る)
 - `lowball`:買い手が本当の上限より `cut` だけ低い金額を上限として入れたとき(0 = 正直に入れる)。`no_deal_rate` = 合意できたはずなのに不成立になる割合、
   `gain_when_agreed_mean` = 成立したときの得((本当の上限 − 合意額)÷ 本当の上限)、`gain_mean` = 不成立を 0 として入れた平均
+- `yen_by_price`:円で見た得。出品価格ごと(¥1,500・¥3,000・¥4,000・¥6,500・¥12,000・¥30,000 の 6 行。上の例は 2 行だけ)に、合意した組(`agreed`)の平均。
+  `buyer_gain_yen_mean` = 上限 − 合意額、`seller_gain_yen_mean` = 合意額 − 最低価格(どちらも、取引しなかった場合と比べた得。足すと、分け合える幅の平均)。
+  出品価格をまぜて平均しない理由:¥30,000 の商品に引っぱられる(「ふつうの出品」で全部をまぜると買い手の得は平均 ¥374、中央値は ¥100)。画面は ¥4,000 の行を例に出す
 - `still_rate`:2 往復目からの提示のうち、前の往復と同じ金額だった割合(限度に達した AI が動けない往復)
 - `guess_rate`:合意のあと、買い手がいちばん有力な最低価格を 1 つ言ったら当たる割合。`buyer_max_known_rate`:合意したとき、出品者が記録と規則から買い手の上限を確実に読み取れる割合
 - `probing`:わざと不成立にして探る買い手が最低価格を言い当てる割合(不成立 1 回・5 回)
