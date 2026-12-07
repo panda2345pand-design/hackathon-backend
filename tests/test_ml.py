@@ -148,6 +148,15 @@ def test_seed_items():
         assert isinstance(i["price_jpy"], int) and i["price_jpy"] > 0
 
 
+def test_short_title_cuts_at_word_boundary():
+    """理由の欄の商品名は、単語の途中で切らず、切ったら「…」を付ける(見本商品の長い英語の名前で途中切れしていた)"""
+    long = "710B Copper Clear Glass Bottle Hummingbird Feeder With Perch"
+    assert long[:40] == "710B Copper Clear Glass Bottle Hummingbi"
+    assert predictor.short_title(long) == "710B Copper Clear Glass Bottle…"
+    assert predictor.short_title("Nike shoes") == "Nike shoes"
+    assert predictor.short_title("あ" * 50) == "あ" * 40 + "…"
+
+
 def test_labels_ja():
     assert predictor.category_label_ja("toys & collectibles") == "おもちゃ・コレクション"
     assert predictor.condition_label_ja("Like new") == "未使用に近い"

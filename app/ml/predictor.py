@@ -62,6 +62,17 @@ def condition_label_ja(condition: str | None) -> str:
     return _label_ja(condition, CONDITION_LABELS_JA)
 
 
+def short_title(title: str, limit: int = 40) -> str:
+    """理由の欄に出す商品名。長ければ単語の切れ目で切って「…」を付ける(単語の途中で切らない)。
+    切れ目が前半にしか無い(空白の少ない日本語の名前など)ときは、limit 文字で切る。"""
+    t = " ".join(title.split())
+    if len(t) <= limit:
+        return t
+    head = t[:limit + 1]
+    cut = head.rfind(" ")
+    return (t[:cut] if cut >= limit // 2 else t[:limit]).rstrip() + "…"
+
+
 _lock = threading.Lock()
 _cache: dict[str, dict[str, Any]] = {}
 
@@ -265,13 +276,13 @@ def predict_price(title: str, category: str, brand: str | None, condition: str) 
         if tt is not None:
             r = tt["vec"].transform([title])
             if r.nnz == 0:
-                basis.append({"feature": "タイトル", "value": title[:40],
+                basis.append({"feature": "タイトル", "value": short_title(title),
                               "effect": "学習済みの単語(英語)が含まれないため、タイトルは推定に使われていません"})
             else:
                 contrib = r.data * tt["coef"][r.indices]
                 order = np.argsort(-np.abs(contrib))[:2]
                 parts = [f"「{tt['names'][r.indices[i]]}」{_pct(math.exp(float(contrib[i])))}" for i in order]
-                basis.append({"feature": "タイトルの語", "value": title[:40],
+                basis.append({"feature": "タイトルの語", "value": short_title(title),
                               "effect": "価格への影響が大きい語(モデル上): " + "、".join(parts)})
 
         return {
