@@ -5,7 +5,7 @@ from app import schemas as S
 from app.auth import current_user
 from app.db import get_db
 from app.models.entities import User
-from app.services import ai, ml_gateway
+from app.services import ai, ml_gateway, negotiation_preview
 from app.services import images as images_service
 from app.services import items as items_service
 
@@ -31,6 +31,12 @@ def check(body: S.CheckIn, _: User = Depends(current_user)):
 def negotiate(body: S.NegotiateIn, _: User = Depends(current_user), db: Session = Depends(get_db)):
     item = items_service.get(db, body.item_id)
     return ai.negotiate(item.title, item.price, item.predicted_price, body.amount)
+
+
+@router.post("/negotiation-preview", response_model=S.NegotiationPreviewOut)
+def preview_negotiation(body: S.NegotiationPreviewIn):
+    """規則の試し台。ログインなし。本番と同じ規則の関数で交渉を流すだけで、DB にも Gemini にも触らない。"""
+    return negotiation_preview.run(body.list_price, body.min_price, body.max_price)
 
 
 @router.post("/describe-image")

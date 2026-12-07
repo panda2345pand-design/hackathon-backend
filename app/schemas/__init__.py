@@ -32,6 +32,14 @@ class AutoNegotiateIn(BaseModel):
     max_price: int = Field(ge=1, le=9_999_999)
 
 
+class NegotiationPreviewIn(BaseModel):
+    """規則の試し台(ログインなし)。3 つとも 1〜9,999,999 の整数(strict:"5000" や 5000.0 は受け付けない)。
+    最低価格 <= 出品価格 は services/negotiation_preview.py で確かめる(エラーコード invalid_min_price を返すため)。"""
+    list_price: int = Field(ge=1, le=9_999_999, strict=True)
+    min_price: int = Field(ge=1, le=9_999_999, strict=True)
+    max_price: int = Field(ge=1, le=9_999_999, strict=True)
+
+
 class OfferIn(BaseModel):
     amount: int = Field(ge=300, le=9_999_999)
     message: str = Field(default="", max_length=500)
@@ -154,6 +162,16 @@ class NegotiationOut(BaseModel):
     rule: str
     created_at: datetime
     buyer: UserRef
+
+
+class NegotiationPreviewOut(BaseModel):
+    """規則の試し台の結果。記録しないので id・offer_id・created_at は無い。入れた最低価格・上限は返さない(画面が持っている)。"""
+    outcome: str  # agreed | no_deal
+    agreed_price: int | None
+    list_price: int
+    rounds: list[NegotiationRound]
+    source: str  # せりふの出どころ。試し台はいつも fallback(Gemini を呼ばない)
+    rule: str
 
 
 class ImageOut(BaseModel):

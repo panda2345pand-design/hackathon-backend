@@ -157,6 +157,7 @@ tests/             pytest
 | 購入(同時購入は1人だけ成功) | `POST /items/{id}/purchase` | `services/items.py` |
 | 価格交渉 | `POST /items/{id}/offers`, `POST /offers/{id}/accept` | `services/offers.py` |
 | AI 同士の価格交渉(金額は規則、せりふは Gemini) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
+| 規則の試し台(ログインなし。自分で入れた 3 つの数字で、本番と同じ規則を試す。DB・Gemini は使わない) | `POST /ai/negotiation-preview` | `services/negotiation_preview.py` |
 | 写真(アップロード・配信・写真から出品の下書き) | `POST /images`, `GET /images/{id}`, `POST /ai/describe-image` | `services/images.py`, `services/ai.py` |
 | お知らせ(アプリ内) | `GET /me/notifications`, `POST /me/notifications/read-all` | `services/notifications.py` |
 | 教師あり学習:価格予測 | `GET /items/{id}/price-estimate`, `POST /ai/price` | `app/ml/predictor.py`, `ml/train_price.py` |
@@ -224,6 +225,10 @@ tests/             pytest
 - Gemini の仕事は、決まった金額を各往復のせりふにすること。呼ぶのは会話全体で 1 回。返ってきたせりふにその往復の金額が入っていなければ、全体を定型文に切り替える(`app/services/ai.py` の `negotiation_messages()`)。
 - 合意したら、記録(negotiations)・承諾済みの交渉(offers)・出品者へのお知らせを 1 つのトランザクションで保存する。だから既存の購入の処理は変えずに、合意額で買える(`tests/test_auto_negotiation.py` の `test_agreed_then_purchase_at_agreed_price`)。
 - 最低価格(`min_price`)は出品者本人にだけ、上限(`max_price`)は買い手本人にだけ返す(`test_min_price_is_visible_only_to_the_seller`、`test_negotiation_list_and_privacy`)。それでも相手に分かることは残る(下の「正直な限界」)。
+- 規則の試し台(`POST /ai/negotiation-preview`、ログインなし):自分で入れた出品価格・最低価格・上限の 3 つで、本番と同じ `negotiate()` を何度でも呼べる(`app/services/negotiation_preview.py`)。
+  - なぜ:本物の交渉はログイン・商品・1 商品 5 回の上限があり、初めての人が規則を確かめにくい。「最低価格を下回らない」を、説明ではなく自分の手で試せるようにした。
+  - DB にも Gemini にも触らない(本物の商品の最低価格は読まないので、最低価格を探る道具にはならない)。乱数の種はリクエストごとに `secrets` で作る。
+  - テストは規則の具体的な金額に依存させず、必ず守る性質(最低価格割れ・上限超え・出品価格超えが 0、合意は上限 ≥ 最低価格のときだけ)で書いた(`tests/test_negotiation_preview.py`)。
 
 ### 8. 写真は、今は DB に入れる
 - `POST /images` で受け取った写真は、バイト列のまま `images` テーブルに入れ、`GET /images/{id}` で返す(MySQL では MEDIUMBLOB)。

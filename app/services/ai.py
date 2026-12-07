@@ -292,6 +292,11 @@ def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dic
     return out
 
 
+def fixed_negotiation_messages(rounds: list[dict], agreed_price: int | None) -> list[dict]:
+    """Gemini を呼ばずに、定型のせりふだけを返す(規則の試し台用。source はいつも "fallback")。"""
+    return _fallback_messages(rounds, agreed_price)
+
+
 def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_price: int | None) -> tuple[list[dict], str]:
     """AI 同士の価格交渉の、各往復のせりふを書く。返り値は ([{"buyer_message", "seller_message"}, ...], "gemini" | "fallback")。
 
