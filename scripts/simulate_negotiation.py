@@ -11,7 +11,8 @@
   起こりやすさまで計算した「有力な候補」の数・いちばん有力な候補が当たる割合
 
 - やりとり:前の往復と同じ金額を出した(動かなかった)提示の割合。買い手が一度も動かなかった交渉の割合
-- 利用者の得:買い手が上限より何 % 安く買えたか・売り手が最低価格より何 % 高く売れたか・上限を低めに入れる買い手は得か
+- 利用者の得:買い手が上限より何 % 安く買えたか・売り手が最低価格より何 % 高く売れたか・上限を低めに入れる買い手は得か。
+  円でも出す(出品価格ごとに、買い手は上限より平均いくら安く買えたか・売り手は最低価格より平均いくら高く売れたか)
 
 これは規則のシミュレーションで、人の交渉のデータではない。最低価格と上限の置き方(分布)は仮定で、条件を 3 つ変えて回す。
 同じ乱数の種を使うので、何度流しても同じ数字になる(tests/test_simulate_negotiation.py が、同梱の JSON と突き合わせる)。
@@ -650,6 +651,22 @@ def measure_lowball(condition: dict, cases: list[tuple[int, int, int]]) -> list[
              "gain_when_agreed_mean": round(statistics.mean(honest), 3)}] + out
 
 
+def measure_yen(condition: dict, cases: list[tuple[int, int, int]]) -> list[dict]:
+    """利用者の得を円で出す(いまの規則で)。出品価格ごとに、合意した組の平均。
+    買い手の得 = 上限 − 合意額、売り手の得 = 合意額 − 最低価格(どちらも「取引しなかった場合」と比べた得。足すと、分け合える幅)。
+    出品価格をまぜて平均しない理由:¥30,000 の商品の得が大きく、平均がそれに引っぱられる
+    (「ふつうの出品」で全部をまぜると、買い手の得は平均 ¥374 だが、中央値は ¥100)。"""
+    variant = next(v for v in VARIANTS if v["key"] == AFTER)
+    found = {price: [] for price in PRICES}
+    for i, (price, floor, max_price) in enumerate(cases):
+        out = run_variant(variant, price, floor, max_price, _seed(condition, i))
+        if out["outcome"] == rule.AGREED:
+            found[price].append((max_price - out["agreed_price"], out["agreed_price"] - floor))
+    return [{"list_price": price, "agreed": len(gains),
+             "buyer_gain_yen_mean": round(statistics.mean(b for b, _ in gains)),
+             "seller_gain_yen_mean": round(statistics.mean(s for _, s in gains))} for price, gains in found.items()]
+
+
 def simulate() -> dict:
     chosen, previous, after = (next(v for v in VARIANTS if v["key"] == key) for key in (CHOSEN, PREVIOUS, AFTER))
     shares = {tuple(v["share"]) for v in (chosen, previous, after)} | {tuple(rule.SETTLE_SHARE), tuple(old.SETTLE_SHARE)}
@@ -661,7 +678,7 @@ def simulate() -> dict:
         results = {v["key"]: measure(condition, v, cases) for v in VARIANTS}
         conditions.append({**condition, "results": results, "probing": measure_probing(condition, cases),
                            "probing_previous": measure_probing(condition, cases, PREVIOUS),
-                           "lowball": measure_lowball(condition, cases)})
+                           "lowball": measure_lowball(condition, cases), "yen_by_price": measure_yen(condition, cases)})
     selection = select(conditions)
     if selection["chosen"] != CHOSEN:
         raise SystemExit(f"選び方の手順で残る案({selection['chosen']})と、CHOSEN({CHOSEN})が違う。どちらかを直すこと")
@@ -903,6 +920,24 @@ def report(sim: dict) -> str:
         "幅が 100 円しかない組は、金額が 100 円きざみなので、必ずどちらかが全部取る。だから、幅が 200 円以上ある組だけで数えた割合も出している。",
         "- 自分で交渉したほうが得になる人もいる(交渉が上手な人・時間をかけられる人)。この数字は「AI に任せたほうが、自分で交渉するより得」とは言っていない。"
         "人の交渉と比べたデータは無い。AI に任せる得は、限度を超えないこと・手間と気まずさがないこと・どちらにも偏らないこと。",
+        "",
+        "### 円で見た得(出品価格ごと)",
+        "",
+        "合意した組の平均。買い手の得 = 上限 − 合意額、売り手の得 = 合意額 − 最低価格(どちらも、取引しなかった場合と比べた得)。"
+        "出品価格をまぜて平均すると ¥30,000 の商品に引っぱられるので、出品価格ごとに出す。",
+        "",
+        "| 条件 | 出品価格 | 合意した組 | 買い手:上限より安く買えた(平均) | 売り手:最低価格より高く売れた(平均) |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for c in sim["conditions"]:
+        for row in c["yen_by_price"]:
+            lines.append(f"| {c['label']} | ¥{row['list_price']:,} | {row['agreed']:,} | ¥{row['buyer_gain_yen_mean']:,} | ¥{row['seller_gain_yen_mean']:,} |")
+    lines += [
+        "",
+        "- この得は、本人が入れた限度と比べた得。相手の限度は本人には見せないので、取引ごとの画面には、本人の側の得だけを出す"
+        "(2 人の得の合計 = 上限 − 最低価格 を買い手に見せると、自分の上限を知っている買い手は、売り手の最低価格を引き算で出せる)。",
+        "- 同じ 1 つの基準(出品価格や相場)と比べると、2 人が同時に得をすることはない(合意額が基準より安ければ、買い手が得をした分だけ、売り手はその基準より損をしている)。"
+        "2 人とも得と言えるのは、それぞれが自分の限度(取引しなかった場合)と比べるから。",
         "",
         "### 上限を低めに入れる買い手は得か",
         "",

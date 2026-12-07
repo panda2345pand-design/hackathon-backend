@@ -24,17 +24,29 @@ MESSAGES = {
 }
 
 
+# 「AI が代わりに合意した」お知らせに足す、出品者本人の得(取引しなかった場合と比べた得 = 合意額 − 最低価格)。
+# {floor} = 交渉した時点の最低価格。このお知らせは出品者にしか届かないので、最低価格を書いても買い手には見えない。
+# 「高く売れました」と書かない理由:合意の時点では、買い手はまだ購入を確定していない
+SELLER_GAIN = "(あなたが入れた最低価格 {floor} より {gain} 高い金額です)"
+SELLER_NO_GAIN = "(あなたが入れた最低価格 {floor} ちょうどの金額です)"
+
+
 def short_title(title: str) -> str:
     return title if len(title) <= TITLE_MAX_CHARS else title[:TITLE_MAX_CHARS] + "…"
 
 
-def message_for(type: str, title: str, amount: int) -> str:
-    return MESSAGES[type].format(title=short_title(title), amount=f"¥{amount:,}")
+def message_for(type: str, title: str, amount: int, seller_floor: int | None = None) -> str:
+    """seller_floor = 出品者の最低価格(出品者に届く「AI が代わりに合意した」お知らせのときだけ渡す)。渡すと、最低価格と比べた得を文の最後に足す。"""
+    message = MESSAGES[type].format(title=short_title(title), amount=f"¥{amount:,}")
+    if seller_floor is None:
+        return message
+    gain = SELLER_GAIN if amount > seller_floor else SELLER_NO_GAIN
+    return message + gain.format(floor=f"¥{seller_floor:,}", gain=f"¥{amount - seller_floor:,}")
 
 
-def notify(db: Session, user_id: str, type: str, item: Item, amount: int) -> Notification:
+def notify(db: Session, user_id: str, type: str, item: Item, amount: int, seller_floor: int | None = None) -> Notification:
     """お知らせを 1 件作る(commit は呼び出し側)。commit できたら、宛先の画面に WebSocket で合図を送る。"""
-    notification = notifications_repo.add(db, new_notification(user_id, type, message_for(type, item.title, amount), item.id))
+    notification = notifications_repo.add(db, new_notification(user_id, type, message_for(type, item.title, amount, seller_floor), item.id))
     realtime.publish_after_commit(db, user_id, realtime_message(type, item.id))
     return notification
 

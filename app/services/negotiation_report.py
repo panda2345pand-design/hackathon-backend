@@ -37,6 +37,9 @@ def _condition(c: dict, key: str) -> dict:
         # 上限を低めに入れる買い手は得か。cut = 本当の上限から下げた割合(0 = 正直に入れる)
         "lowball": [{"cut": row["cut"], "no_deal_rate": row["no_deal_rate"], "gain_mean": row["gain_mean"],
                      "gain_when_agreed_mean": row["gain_when_agreed_mean"]} for row in c["lowball"]],
+        # 円で見た得(出品価格ごと。合意した組の平均)。買い手 = 上限 − 合意額、売り手 = 合意額 − 最低価格
+        "yen_by_price": [{"list_price": row["list_price"], "agreed": row["agreed"], "buyer_gain_yen_mean": row["buyer_gain_yen_mean"],
+                          "seller_gain_yen_mean": row["seller_gain_yen_mean"]} for row in c["yen_by_price"]],
         "still_rate": result["still_rate"],                    # 2 往復目からの提示のうち、前の往復と同じ金額だった割合(限度に達して動けない往復)
         "guess_rate": secrecy["guess_rate"],                   # 合意のあと、買い手が最低価格を 1 回で言い当てられる割合
         "buyer_max_known_rate": result["buyer_max_known_rate"],  # 合意したとき、出品者が記録から買い手の上限を読み取れる割合

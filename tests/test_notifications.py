@@ -15,6 +15,11 @@ def test_message_format():
     assert short_title(long_title) == "あ" * 30 + "…"
     for type in ("offer_received", "offer_accepted", "offer_rejected", "item_sold", "auto_negotiation_agreed"):
         assert len(message_for(type, long_title, 9_999_999)) <= 255
+    # AI が代わりに合意したお知らせ(出品者にだけ届く)には、出品者が入れた最低価格と比べた得を足す
+    assert message_for("auto_negotiation_agreed", "Nike running shoes", 4300, seller_floor=4000) == (
+        "「Nike running shoes」は、AI があなたの代わりに交渉して ¥4,300 で合意しました(あなたが入れた最低価格 ¥4,000 より ¥300 高い金額です)")
+    assert message_for("auto_negotiation_agreed", "靴", 4000, seller_floor=4000).endswith("(あなたが入れた最低価格 ¥4,000 ちょうどの金額です)")
+    assert len(message_for("auto_negotiation_agreed", long_title, 9_999_999, seller_floor=1)) <= 255
 
 
 def test_auth_required(client):

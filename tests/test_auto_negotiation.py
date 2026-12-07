@@ -89,6 +89,11 @@ def test_agreed_then_purchase_at_agreed_price(client, users):
     for x in n["rounds"]:  # せりふには、その往復の金額が入っている
         assert f"¥{x['buyer_offer']:,}" in x["buyer_message"] and f"¥{x['seller_ask']:,}" in x["seller_message"]
     assert "min_price" not in n and "floor" not in n  # 売り手の最低価格という項目は、返り値に無い
+    # 返り値の項目はこれで全部。買い手の得(上限 − 合意額)は、画面が max_price と agreed_price から出す。
+    # 2 人の得の合計(上限 − 最低価格)や分け方の割合は入れない(上限を知っている買い手が、最低価格を引き算で出せる)
+    assert set(n) == {"id", "item_id", "outcome", "agreed_price", "list_price", "max_price", "rounds", "offer_id", "source", "rule",
+                      "created_at", "buyer"}
+    assert set(n["rounds"][0]) == {"round", "buyer_offer", "buyer_message", "seller_ask", "seller_message"}
 
     # 合意と同時に、承諾済みの交渉(offers)が合意額で作られている
     offers = client.get("/me/offers", headers=users["bob"]).json()["offers"]
@@ -211,7 +216,10 @@ def test_seller_is_notified_only_on_agreement(client, users):
     notes = client.get("/me/notifications", headers=users["alice"]).json()["notifications"]
     assert [n["type"] for n in notes] == ["auto_negotiation_agreed"]
     assert f"¥{agreed:,}" in notes[0]["message"] and "Nike running shoes" in notes[0]["message"] and notes[0]["item_id"] == item["id"]
-    assert client.get("/me/notifications", headers=users["bob"]).json()["unread_count"] == 0
+    # 出品者本人の得(合意額 − 最低価格 ¥4,000)が、お知らせに入っている。最低価格を書くのは、出品者に届くこのお知らせだけ
+    gain = f"より ¥{agreed - 4000:,} 高い金額です" if agreed > 4000 else "ちょうどの金額です"
+    assert notes[0]["message"].endswith(f"(あなたが入れた最低価格 ¥4,000 {gain})")
+    assert client.get("/me/notifications", headers=users["bob"]).json() == {"unread_count": 0, "notifications": []}  # 買い手には届かない
 
 
 # ---------- せりふ(Gemini / 定型文)----------
