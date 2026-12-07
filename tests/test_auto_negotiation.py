@@ -244,6 +244,23 @@ def test_gemini_messages_are_used_and_the_prompt_has_no_limits(client, users, mo
     assert ITEM["title"] in prompts[0] and "最低価格" not in prompts[0] and "上限" not in prompts[0] and "min_price" not in prompts[0]
 
 
+def test_last_round_buyer_offers_the_agreed_price_and_seller_accepts(monkeypatch):
+    """4 往復目で合意するときの流れ:買い手の AI が合意額を出し、売り手の AI がその金額で受ける。買い手の上限はせりふにも記録にも出ない。"""
+    result = negotiation_rule.negotiate(price=4000, floor=3200, max_price=3600, seed=3)  # 4 往復目に ¥3,500 で合意する種
+    rounds = result["rounds"]
+    assert result["agreed_price"] == 3500 and rounds[3] == {"round": 4, "buyer_offer": 3500, "seller_ask": 3500}
+    messages = ai._fallback_messages(rounds, 3500)
+    assert messages[3] == {"buyer_message": "¥3,500でいかがでしょうか。ご検討をお願いします。",
+                           "seller_message": "ありがとうございます。¥3,500でお譲りします。"}
+    assert not any("3,600" in m["buyer_message"] + m["seller_message"] or "上限" in m["buyer_message"] for m in messages)
+
+    prompts = []
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt: prompts.append(prompt) or _gemini_answer(rounds))
+    assert ai.negotiation_messages("本", rounds, "agreed", 3500)[1] == "gemini"
+    assert "買い手が出した金額を売り手がそのまま受ける" in prompts[0]  # Gemini にも同じ流れで書かせる
+    assert "3600" not in prompts[0] and "上限" not in prompts[0] and "最低価格" not in prompts[0]  # 上限も最低価格も渡さない
+
+
 def test_messages_fall_back_when_gemini_answer_is_wrong(monkeypatch):
     good = _gemini_answer(ROUNDS)
     wrong_answers = [

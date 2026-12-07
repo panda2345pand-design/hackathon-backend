@@ -9,14 +9,21 @@
 - 買い手は「出品価格の 70%」(上限のほうが低ければ上限)から上限に向けて上げ、4 往復目に上限を出す
 - 売り手は出品価格から最低価格に向けて下げるが、最低価格までは下げない(4 往復目でも、下げ幅全体の 60〜90% まで)
 - 1〜3 往復目:買い手の提示が売り手の提示以上になった往復で合意。合意額は 2 つの中間
-- 4 往復目(最後):上限が最低価格以上なら必ず合意する。合意額は「最低価格」と「上の端」のあいだの、乱数で決めた位置
-  (幅の 15〜85%。上の端 = 買い手の上限と、売り手が 3 往復目に見せた提示の低いほう)。売り手の AI がその金額を最後の提示として出す。
-  上限が最低価格より低ければ不成立
+  (前の往復に買い手が出した額より安くなる・売り手が見せた額より高くなるときは、その額に寄せる)
+- 4 往復目(最後):上限が最低価格以上なら必ず合意する。合意額は「最低価格」と「上の端」のあいだの、
+  乱数で決めた位置(幅の 15〜85%。上の端 = 買い手の上限と、売り手が 3 往復目に見せた提示の低いほう)。
+  ただし、買い手が 3 往復目に出した提示より安くはしない(安くなるときは、その提示の額で合意する)。
+  記録では、買い手の AI がその金額を 4 往復目の提示として出し、売り手の AI が同じ金額で受ける
+  (買い手の上限そのものは、合意したときは記録に出さない)。上限が最低価格より低ければ不成立で、買い手の 4 往復目の提示は上限になる
+- だから、どちらの AI も一度出した金額を取り消さない:合意額は「買い手がそれまでに出した額」以上・「売り手がそれまでに見せた額」以下
 
 最後の往復を「あいだの位置」にした理由(2026-12-07):それまでは、届けば「上限と売り手の提示の中間」、届かなければ「上限そのもの」で
 合意していた。規則を 1 万回回して測ると、分け合える幅(上限 − 最低価格)の 8〜9 割を売り手が取り、合意の 3〜6 割が買い手の上限ちょうど
 だった。位置を真ん中に固定すると、買い手が合意額から最低価格を計算できてしまうので、範囲の中の乱数にしている。
 範囲の決め方と、直す前後の数字は docs/negotiation_report.md(scripts/simulate_negotiation.py が出す)。
+「買い手が 3 往復目に出した提示より安くしない」は、そのあとに足した(同じ日)。足す前は、4 往復目の合意の 1〜3 割が
+「買い手が ¥3,400 を出していたのに ¥3,300 で合意」のようになり、出品者から見て不具合に見えた。足した代わりに、買い手の上限が
+低い組(はじめから上限を出す買い手)では合意額が上限に寄り、売り手の取り分がまた増える。その数字も同じ報告にある。
 
 歩み寄る幅を毎回変える理由:幅が一定だと、1 往復分の提示を見るだけで相手の限度額を逆算できてしまう
 (はじめの版がそうだった)。幅は seed から作る乱数で決める。seed が同じなら同じ幅になるので、テストでは結果を固定できる。
@@ -75,9 +82,12 @@ def settle_price(floor: int, ceiling: int, share: float) -> int:
     return ceiling - min(_round_to_unit(room * (1 - share)), room // UNIT * UNIT)
 
 
-def negotiate(price: int, floor: int, max_price: int, seed, settle_share: tuple[float, float] | None = None) -> dict:
+def negotiate(price: int, floor: int, max_price: int, seed, settle_share: tuple[float, float] | None = None,
+              hold_offer: bool = True) -> dict:
     """交渉を最後まで進める。price = 出品価格、floor = 売り手の最低価格、max_price = 買い手の上限、seed = 歩み寄る幅を決める乱数の種。
-    settle_share は、最後の往復の合意額の位置の範囲(省くと SETTLE_SHARE。シミュレーションで規則の案を比べるための引数)。
+    settle_share は、最後の往復の合意額の位置の範囲(省くと SETTLE_SHARE)。hold_offer=False にすると「一度出した金額を取り消さない」
+    (前の往復に買い手が出した額より安くしない・売り手が見せた額より高くしない)を外す。
+    どちらも、シミュレーションで規則の案を比べるための引数で、本番では渡さない。
     返り値:{"outcome": "agreed" | "no_deal", "agreed_price": int | None,
             "rounds": [{"round": 1, "buyer_offer": int, "seller_ask": int}, ...]}
     合意したら、その往復で rounds は終わる。"""
@@ -91,7 +101,7 @@ def negotiate(price: int, floor: int, max_price: int, seed, settle_share: tuple[
     rounds = []
     for r in range(1, ROUNDS + 1):
         if r == ROUNDS:
-            buyer_offer = max_price  # 最後は上限そのものを出す(買い手が実際に出す金額なので、見せてよい)
+            buyer_offer = max_price  # 最後は上限まで上げる。合意するときは、下で合意額に置きかえる(不成立のときだけ、上限が記録に残る)
         else:
             # 買い手は切り捨て(上限より高く出さない)。出発点より下にもしない
             raw = start + (max_price - start) * buyer_steps[r - 1]
@@ -107,18 +117,31 @@ def negotiate(price: int, floor: int, max_price: int, seed, settle_share: tuple[
             # なぜ切り捨てか:四捨五入だと、提示が ¥3,600 と ¥3,500 のとき中間 ¥3,550 が ¥3,600 に上がり、
             # 売り手が ¥3,500 でよいと言っているのに買い手が ¥3,600 払う、というおかしな結果になった(2026-11-15 に本番で確認)
             middle = max(seller_ask, math.floor((buyer_offer + seller_ask) / 2 / UNIT) * UNIT)
-            return {"outcome": AGREED, "agreed_price": _clamp(middle, floor, min(max_price, price)), "rounds": rounds}
+            agreed = _clamp(middle, floor, min(max_price, price))
+            if hold_offer and r > 1:
+                # どちらの AI も、一度出した金額を取り消さない:前の往復に買い手が出した額より安くせず、売り手が見せた額より高くしない。
+                # 提示が一気に動いた往復では、中間がその外に出ることがあった(買い手 ¥6,000 の次の往復に ¥5,900 で合意、など)
+                agreed = _clamp(agreed, rounds[-2]["buyer_offer"], rounds[-2]["seller_ask"])
+            return {"outcome": AGREED, "agreed_price": agreed, "rounds": rounds}
 
     if max_price < floor:
         return {"outcome": NO_DEAL, "agreed_price": None, "rounds": rounds}
-    # 最後の往復。買い手の上限は最低価格以上なので、必ず合意する。合意額は「最低価格と上限のあいだ」の乱数の位置で決め、
-    # 売り手の AI がその金額を最後の提示として出す。2026-12-07 までは、ここで買い手の上限に寄った金額になっていた:
+    # 最後の往復。買い手の上限は最低価格以上なので、必ず合意する。合意額は「最低価格と上限のあいだ」の乱数の位置で決める。
+    # 2026-12-07 までは、ここで買い手の上限に寄った金額になっていた:
     # 提示が届けば「上限と売り手の提示の中間」、届かなければ「上限そのもの」。売り手は最低価格まで下げて見せないので、
     # 分け合える幅(上限 − 最低価格)の 8〜9 割を売り手が取っていた(1 万回回して見つけた。docs/negotiation_report.md)。
     # 上の端は「買い手の上限」と「売り手が 3 往復目に見せた提示」の低いほう(売り手が一度見せた金額より高くは売らない)
     ceiling = min(max_price, rounds[-2]["seller_ask"])
     low, high = settle_share or SETTLE_SHARE
     agreed = settle_price(floor, ceiling, rng.uniform(low, high))
+    if hold_offer:
+        # 買い手が 3 往復目に出した提示より安くはしない(一度出した金額は取り消さない)。その提示は上の端以下なので、範囲からは出ない。
+        # 売り手の側(3 往復目に見せた提示より高くしない)は、上の端の決め方でもう守られている
+        agreed = max(agreed, rounds[-2]["buyer_offer"])
+        # 記録では、買い手の AI が合意額を 4 往復目の提示として出し、売り手の AI がそれを受ける。買い手の上限は記録に出さない。
+        # 上限のまま残すと、出品者は記録を見るだけで買い手の上限が分かり、「¥3,600 を出した買い手に ¥3,400 で売った」ようにも見える。
+        # 合意額は買い手の 3 往復目の提示以上なので、買い手の提示は往復ごとに上がっていく(下がらない)
+        rounds[-1]["buyer_offer"] = agreed
     rounds[-1]["seller_ask"] = agreed
     return {"outcome": AGREED, "agreed_price": agreed, "rounds": rounds}
 
@@ -149,5 +172,6 @@ def rule_text() -> str:
     限度額は「逆算できない」とは言わない(不成立をくり返すと 6〜7 割で言い当てられる。docs/negotiation_report.md)。"""
     return ("合意するかどうかは、買い手の上限が売り手の最低価格以上かどうかだけで決まります。"
             f"2 つの AI は最大 {ROUNDS} 往復で歩み寄り(歩み寄る幅は毎回変え、相手の限度額を推測しにくくします)、"
-            "最後の往復まで進んだときは、最低価格と上限のあいだの金額で合意します。"
+            "最後の往復まで進んだときは、最低価格と上限のあいだの金額を規則が決めます。"
+            "どちらの AI も、一度出した金額は取り消しません。"
             "実際の交渉では、Gemini はせりふだけを書きます。")

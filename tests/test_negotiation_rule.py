@@ -24,15 +24,16 @@ def test_same_seed_same_result():
 
 def test_fixed_example():
     """seed を決めれば結果は固定(乱数の列が変わっていないことの確認)。"""
-    # 出品 10,000 円・最低 6,000 円・上限 9,900 円:2 往復目に提示が届き、2 つの中間(100 円単位に切り捨て)で合意
+    # 出品 10,000 円・最低 6,000 円・上限 9,900 円:2 往復目に提示が届く。2 つの中間は ¥8,900 だが、売り手は 1 往復目に
+    # ¥8,800 を見せているので、それより高くはしない → ¥8,800 で合意
     assert negotiate(price=10000, floor=6000, max_price=9900, seed=1) == {
-        "outcome": "agreed", "agreed_price": 8900,
+        "outcome": "agreed", "agreed_price": 8800,
         "rounds": [{"round": 1, "buyer_offer": 7300, "seller_ask": 8800}, {"round": 2, "buyer_offer": 9200, "seller_ask": 8700}]}
     # 出品 4,000 円・最低 3,200 円・上限 3,600 円:4 往復目まで進み、最低価格と上限のあいだの金額で合意
     assert negotiate(price=4000, floor=3200, max_price=3600, seed=3) == {
         "outcome": "agreed", "agreed_price": 3500,
         "rounds": [{"round": 1, "buyer_offer": 2900, "seller_ask": 4000}, {"round": 2, "buyer_offer": 3000, "seller_ask": 4000},
-                   {"round": 3, "buyer_offer": 3200, "seller_ask": 3700}, {"round": 4, "buyer_offer": 3600, "seller_ask": 3500}]}
+                   {"round": 3, "buyer_offer": 3200, "seller_ask": 3700}, {"round": 4, "buyer_offer": 3500, "seller_ask": 3500}]}
 
 
 def test_new_seed_is_unpredictable():
@@ -67,12 +68,12 @@ def test_last_round_settles_between_floor_and_max():
         if len(rounds) < 4:
             continue
         ceiling = min(3600, rounds[2]["seller_ask"])  # 上の端 = 上限と、売り手が 3 往復目に見せた提示の低いほう
-        assert rounds[3] == {"round": 4, "buyer_offer": 3600, "seller_ask": out["agreed_price"]}
+        assert rounds[3] == {"round": 4, "buyer_offer": out["agreed_price"], "seller_ask": out["agreed_price"]}
         assert 3200 <= out["agreed_price"] <= ceiling and (ceiling - out["agreed_price"]) % 100 == 0
         prices.append(out["agreed_price"])
         shares.append((out["agreed_price"] - 3200) / 400)
     assert len(prices) > 1500
-    assert 0.45 < sum(shares) / len(shares) < 0.55  # 分け合える幅(400 円)を、平均でほぼ半分ずつ
+    assert 0.45 < sum(shares) / len(shares) < 0.60  # 分け合える幅(400 円)を、平均でほぼ半分ずつ(直す前は 8 割が売り手)
     assert prices.count(3600) == 0 and prices.count(3200) < len(prices) * 0.05  # 直す前は、上限ちょうど(¥3,600)がいちばん多かった
     assert {3300, 3400, 3500} <= set(prices)
 
@@ -90,13 +91,81 @@ def test_last_round_never_goes_above_what_the_seller_already_asked():
 
 
 def test_settle_share_can_be_given_for_simulation():
-    """位置の範囲を引数で渡せる(シミュレーションで案を比べるため)。(1.0, 1.0) なら上の端、(0.0, 0.0) ならいちばん下。"""
+    """位置の範囲を引数で渡せる(シミュレーションで案を比べるため)。(1.0, 1.0) なら上の端、(0.0, 0.0) ならいちばん下。
+    いちばん下は、最低価格と「買い手が 3 往復目に出した提示」の高いほう。hold_offer=False なら最低価格。"""
     for seed in SEEDS:
         top = negotiate(4000, 3200, 3600, seed, settle_share=(1.0, 1.0))
         bottom = negotiate(4000, 3200, 3600, seed, settle_share=(0.0, 0.0))
-        assert top["rounds"][:3] == bottom["rounds"][:3]  # 3 往復目までは同じ
+        free = negotiate(4000, 3200, 3600, seed, settle_share=(0.0, 0.0), hold_offer=False)
+        assert top["rounds"][:3] == bottom["rounds"][:3] == free["rounds"][:3]  # 3 往復目までは同じ
         if len(top["rounds"]) == 4:
-            assert top["agreed_price"] == min(3600, top["rounds"][2]["seller_ask"]) and bottom["agreed_price"] == 3200
+            assert top["agreed_price"] == min(3600, top["rounds"][2]["seller_ask"])
+            assert bottom["agreed_price"] == max(3200, bottom["rounds"][2]["buyer_offer"]) and free["agreed_price"] == 3200
+
+
+def test_last_round_never_goes_below_what_the_buyer_already_offered():
+    """買い手が 3 往復目に出した提示より安い金額では合意しない(「¥3,400 を出していた買い手に ¥3,300 で売る」を起こさない)。
+    この決まりを足す前(hold_offer=False)は、この組で 4 往復目の合意の 2 割ほどがそうなっていた。"""
+    lifted = below_before = four = 0
+    for seed in range(3000):
+        out = negotiate(price=4000, floor=3200, max_price=3600, seed=seed)
+        before = negotiate(price=4000, floor=3200, max_price=3600, seed=seed, hold_offer=False)
+        if len(out["rounds"]) < 4:
+            continue
+        four += 1
+        offered = out["rounds"][2]["buyer_offer"]
+        assert out["agreed_price"] >= offered and out["agreed_price"] == max(before["agreed_price"], offered)
+        below_before += before["agreed_price"] < offered
+        lifted += out["agreed_price"] != before["agreed_price"]
+    assert four > 2000 and lifted == below_before and 0.15 < below_before / four < 0.35
+
+
+def test_middle_stays_between_the_previous_offers():
+    """1〜3 往復目の「2 つの中間」も、前の往復に買い手が出した額より安くせず、売り手が見せた額より高くしない。
+    この決まりを足す前(hold_offer=False)は、提示が一気に動いた往復で、中間がその外に出ることがあった。"""
+    rnd = random.Random(5)
+    low = high = 0
+    for i in range(20000):
+        price = rnd.choice([3000, 6500, 12000, 30000])
+        floor, max_price = rnd.randrange(price // 2, price + 1, 100), rnd.randrange(price // 2, price, 100)
+        out, before = negotiate(price, floor, max_price, i), negotiate(price, floor, max_price, i, hold_offer=False)
+        rounds = out["rounds"]
+        if out["outcome"] != "agreed" or not 2 <= len(rounds) <= 3:
+            continue
+        previous = rounds[-2]
+        assert previous["buyer_offer"] <= out["agreed_price"] <= previous["seller_ask"]
+        assert rounds[-1]["seller_ask"] <= out["agreed_price"] <= rounds[-1]["buyer_offer"]  # その往復の 2 つの提示のあいだ、も変わらない
+        low += before["agreed_price"] < previous["buyer_offer"]
+        high += before["agreed_price"] > previous["seller_ask"]
+        if previous["buyer_offer"] <= before["agreed_price"] <= previous["seller_ask"]:
+            assert out == before  # はじめから収まっている合意は、何も変わらない
+    assert low > 20 and high > 20  # 足す前は、どちらの向きにも実際に起きていた
+
+
+def test_buyer_max_is_not_in_the_record_when_agreed_in_the_last_round():
+    """4 往復目で合意するとき、記録の買い手の 4 往復目の提示は合意額(上限そのものではない)。売り手は同じ金額で受ける。
+    不成立のときだけ、買い手の 4 往復目の提示は上限になる。"""
+    lower = 0
+    for seed in range(500):
+        out = negotiate(price=4000, floor=3200, max_price=3600, seed=seed)
+        if len(out["rounds"]) == 4:
+            assert out["rounds"][3]["buyer_offer"] == out["rounds"][3]["seller_ask"] == out["agreed_price"]
+            lower += out["agreed_price"] < 3600
+            if out["agreed_price"] < 3600:
+                assert all(r["buyer_offer"] != 3600 for r in out["rounds"])  # 上限 ¥3,600 は、どの往復にも出てこない
+        offers = [r["buyer_offer"] for r in out["rounds"]]
+        assert offers == sorted(offers)  # 買い手の提示は、往復ごとに上がる(下がらない)
+    assert lower > 300
+    no_deal = negotiate(price=4000, floor=3200, max_price=3000, seed=1)
+    assert no_deal["outcome"] == "no_deal" and no_deal["rounds"][3]["buyer_offer"] == 3000
+
+
+def test_buyer_who_starts_at_max_pays_max_in_the_last_round():
+    """上限が出品価格の 70% より低い買い手は、はじめから上限を出している。出した額より安くはしないので、4 往復目の合意額は上限になる
+    (この決まりで、合意額がまた上限に寄る組。数字は docs/negotiation_report.md の「広め」の条件)。"""
+    for seed in SEEDS:
+        out = negotiate(price=10000, floor=5000, max_price=5500, seed=seed)
+        assert len(out["rounds"]) == 4 and out["agreed_price"] == 5500
 
 
 def test_buyer_never_pays_more_than_the_seller_asked():
@@ -196,6 +265,13 @@ def _check_invariants(price, floor, max_price, seed):
         assert rounds[-1]["seller_ask"] <= out["agreed_price"] <= rounds[-1]["buyer_offer"], where  # 合意額は 2 つの提示のあいだ
         if len(rounds) == 4:  # 最後の往復:売り手の最後の提示 = 合意額。それまでに売り手が見せたどの提示よりも高くない
             assert rounds[-1]["seller_ask"] == out["agreed_price"] <= min(r["seller_ask"] for r in rounds[:-1]), where
+        # どちらの AI も、一度出した金額を取り消さない:合意額は、買い手がそれまでに出したどの提示よりも安くなく、
+        # 売り手がそれまでに見せたどの提示よりも高くない
+        assert all(r["buyer_offer"] <= out["agreed_price"] <= r["seller_ask"] for r in rounds[:-1]), where
+        # 合意したとき、買い手の上限は記録に出ない。出るのは、合意額が上限と同じときと、上限が出品価格の 70% 以下の買い手
+        # (1 往復目から上限を出す)が 1 往復目に合意したときだけ
+        if any(r["buyer_offer"] == max_price for r in rounds):
+            assert out["agreed_price"] == max_price or (len(rounds) == 1 and max_price <= price * 70 // 100), where
     else:
         assert out["agreed_price"] is None and len(rounds) == 4, where
         assert rounds[-1]["buyer_offer"] == max_price, where
@@ -231,7 +307,8 @@ def test_rule_text():
     assert "推測しにくく" in text and "逆算" not in text and "できない" not in text
     assert "最後の往復" in text and "あいだ" in text  # 最後の往復の決め方(2026-12-07 に変えた)
     assert "実際の交渉では、Gemini はせりふだけ" in text  # Gemini を呼ばない試し台にも出る文なので、範囲を付けて言う
-    assert text.count("。") == 3
+    assert "一度出した金額は取り消しません" in text
+    assert text.count("。") == 4
 
 
 def test_fingerprint_changes_with_the_rule(monkeypatch):

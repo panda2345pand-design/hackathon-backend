@@ -23,6 +23,7 @@ def _side(result: dict) -> dict:
         "at_floor_rate": result["at_floor_rate"],          # 最低価格ちょうどの合意(売り手の得が 0 円)の割合
         "guess_rate": secrecy["guess_rate"],               # 合意のあと、買い手が最低価格を 1 回で言い当てられる割合
         "likely_candidates": secrecy["likely_median"],     # 合意のあと、買い手に残る有力な最低価格の候補の数(中央値)
+        "buyer_max_known_rate": result["buyer_max_known_rate"],  # 合意したとき、出品者が記録から買い手の上限を読み取れる割合
         # 安全に反した合意(最低価格割れ・上限超え・出品価格超え・合意できない組での合意)の件数
         "unsafe": result["below_floor"] + result["above_max"] + result["above_list"] + result["agreed_when_infeasible"],
     }

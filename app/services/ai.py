@@ -302,13 +302,16 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
     """
     lines = [f"{r['round']}往復目: 買い手の提示 {r['buyer_offer']}円 / 売り手の提示 {r['seller_ask']}円" for r in rounds]
     ending = f"{len(rounds)}往復目に {agreed_price}円で合意" if agreed_price is not None else "合意できずに終了"
+    # 最後の往復で、買い手の提示と売り手の提示が同じ金額のとき(4 往復目の合意はいつもこの形:買い手が合意額を出し、売り手が受ける)
+    accepts = ("最後の往復は、買い手が出した金額を売り手がそのまま受ける流れにする(売り手は同じ金額を「提案」し直さず、その金額でお譲りすると答える)。"
+               if agreed_price is not None and rounds[-1]["buyer_offer"] == rounds[-1]["seller_ask"] else "")
     data = _ask_json(
         "あなたは、フリマアプリで買い手のAIと売り手のAIが価格交渉をする会話の、せりふを書く係です。"
         "金額と結果はすでに決まっていて、変えてはいけません。\n"
         f"商品: {title}\n" + "\n".join(lines) + f"\n結果: {ending}\n"
         "各往復について、buyer_message(買い手のAIのせりふ)と seller_message(売り手のAIのせりふ)を日本語で書いてください。\n"
         f"条件:丁寧で短く、それぞれ{MESSAGE_CHARS}字以内。buyer_message にはその往復の買い手の提示額を、"
-        "seller_message にはその往復の売り手の提示額を必ず入れる。最後の往復のせりふは結果に合わせる。"
+        "seller_message にはその往復の売り手の提示額を必ず入れる。最後の往復のせりふは結果に合わせる。" + accepts +
         "「これが精一杯です」「これ以上は下げられません」のように、その金額が限界だと分かる言い方はしない。"
         "上に書かれていない金額や、商品について与えられていないこと(状態・付属品・理由など)は書かない。\n"
         '出力は JSON: {"rounds": [{"round": 1, "buyer_message": "...", "seller_message": "..."}]}')
