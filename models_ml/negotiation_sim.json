@@ -20,7 +20,7 @@
    0.7,
    0.9
   ],
-  "buyer_reach": 0.65,
+  "buyer_reach": 0.6,
   "unit": 100,
   "seller_last_step": [
    0.6,
@@ -30,7 +30,7 @@
    0.15,
    0.85
   ],
-  "fingerprint": "741b5c6b63fbffc1"
+  "fingerprint": "ae729a977150bce5"
  },
  "variants": [
   {
@@ -112,7 +112,7 @@
     0.15,
     0.85
    ],
-   "label": "15〜85% の位置 + 一度出した金額を取り消さない(2026-12-07 の規則)"
+   "label": "15〜85% の位置 + 一度出した金額を取り消さない(やりとりを直す前の規則)"
   },
   {
    "key": "now",
@@ -145,7 +145,23 @@
    "seller_share_mean": {
     "sample": 0.443,
     "default_max": 0.504,
-    "wide": 0.515
+    "wide": 0.52
+   }
+  },
+  {
+   "reach": 0.55,
+   "seller_share_mean": {
+    "sample": 0.442,
+    "default_max": 0.502,
+    "wide": 0.529
+   }
+  },
+  {
+   "reach": 0.6,
+   "seller_share_mean": {
+    "sample": 0.448,
+    "default_max": 0.502,
+    "wide": 0.545
    }
   },
   {
@@ -153,23 +169,23 @@
    "seller_share_mean": {
     "sample": 0.452,
     "default_max": 0.504,
-    "wide": 0.549
+    "wide": 0.56
    }
   },
   {
    "reach": 0.75,
    "seller_share_mean": {
-    "sample": 0.491,
+    "sample": 0.492,
     "default_max": 0.523,
-    "wide": 0.593
+    "wide": 0.609
    }
   },
   {
    "reach": 1.0,
    "seller_share_mean": {
-    "sample": 0.632,
-    "default_max": 0.658,
-    "wide": 0.701
+    "sample": 0.644,
+    "default_max": 0.661,
+    "wide": 0.732
    }
   }
  ],
@@ -486,27 +502,27 @@
      "below_floor": 0,
      "above_max": 0,
      "above_list": 0,
-     "seller_share_mean": 0.452,
-     "seller_share_median": 0.429,
+     "seller_share_mean": 0.448,
+     "seller_share_median": 0.419,
      "at_max_rate": 0.143,
-     "at_floor_rate": 0.133,
-     "one_sided_rate": 0.072,
-     "last_round_rate": 0.998,
+     "at_floor_rate": 0.134,
+     "one_sided_rate": 0.073,
+     "last_round_rate": 0.999,
      "mean_discount": 0.126,
      "below_max_mean": 0.036,
-     "above_floor_mean": 0.03,
+     "above_floor_mean": 0.029,
      "below_buyer_offer": 0,
      "above_seller_ask": 0,
      "buyer_max_known_rate": 0.0,
-     "still_rate": 0.058,
+     "still_rate": 0.057,
      "buyer_repeats_rate": 0.0,
-     "seller_repeats_rate": 0.23,
+     "seller_repeats_rate": 0.228,
      "buyer_never_moves_rate": 0.0,
      "lower_after_holding_rate": 0.103,
      "floor_after_agreement": {
       "possible_median": 5,
       "likely_median": 4,
-      "guess_rate": 0.448
+      "guess_rate": 0.439
      }
     }
    },
@@ -887,11 +903,11 @@
      "below_floor": 0,
      "above_max": 0,
      "above_list": 0,
-     "seller_share_mean": 0.504,
+     "seller_share_mean": 0.502,
      "seller_share_median": 0.5,
-     "at_max_rate": 0.179,
-     "at_floor_rate": 0.133,
-     "one_sided_rate": 0.075,
+     "at_max_rate": 0.177,
+     "at_floor_rate": 0.136,
+     "one_sided_rate": 0.077,
      "last_round_rate": 1.0,
      "mean_discount": 0.127,
      "below_max_mean": 0.023,
@@ -907,7 +923,7 @@
      "floor_after_agreement": {
       "possible_median": 5,
       "likely_median": 3,
-      "guess_rate": 0.473
+      "guess_rate": 0.477
      }
     }
    },
@@ -1288,12 +1304,12 @@
      "below_floor": 0,
      "above_max": 0,
      "above_list": 0,
-     "seller_share_mean": 0.549,
-     "seller_share_median": 0.53,
+     "seller_share_mean": 0.545,
+     "seller_share_median": 0.538,
      "at_max_rate": 0.126,
-     "at_floor_rate": 0.062,
-     "one_sided_rate": 0.071,
-     "last_round_rate": 0.869,
+     "at_floor_rate": 0.064,
+     "one_sided_rate": 0.072,
+     "last_round_rate": 0.885,
      "mean_discount": 0.199,
      "below_max_mean": 0.059,
      "above_floor_mean": 0.099,
@@ -1308,7 +1324,7 @@
      "floor_after_agreement": {
       "possible_median": 8,
       "likely_median": 5,
-      "guess_rate": 0.334
+      "guess_rate": 0.321
      }
     }
    },
@@ -1366,14 +1382,14 @@
     {
      "cut": 0.05,
      "no_deal_rate": 0.25,
-     "gain_mean": 0.081,
-     "gain_when_agreed_mean": 0.108
+     "gain_mean": 0.082,
+     "gain_when_agreed_mean": 0.109
     },
     {
      "cut": 0.1,
      "no_deal_rate": 0.433,
      "gain_mean": 0.086,
-     "gain_when_agreed_mean": 0.152
+     "gain_when_agreed_mean": 0.153
     }
    ]
   }

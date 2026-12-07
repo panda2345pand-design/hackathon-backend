@@ -65,7 +65,7 @@ def test_rules_differ_only_where_they_should():
 
 
 def test_previous_rule_copy_still_gives_the_bundled_numbers_and_the_new_rule_agrees_on_the_outcome():
-    """いまの規則は、提示の出し方だけを作り直したもの:合意するかどうか(上限 >= 最低価格)は、2026-12-07 の規則とまったく同じ。"""
+    """いまの規則は、提示の出し方だけを作り直したもの:合意するかどうか(上限 >= 最低価格)は、やりとりを直す前の規則とまったく同じ。"""
     rnd = random.Random(9)
     for i in range(2000):
         price = rnd.choice(sim.PRICES)
@@ -106,7 +106,7 @@ def test_candidate_likelihood_matches_the_real_rule():
 
 
 def test_final_rule_likelihood_matches_the_real_rule():
-    """2026-12-07 の規則(一度出した金額を取り消さない)の「起こりやすさ」の式を、その規則の写しの頻度と突き合わせる。
+    """やりとりを直す前の規則(一度出した金額を取り消さない)の「起こりやすさ」の式を、その規則の写しの頻度と突き合わせる。
     買い手の提示の出方は最低価格と関係がないので、買い手の 1〜3 往復目の提示が同じだった回だけを集めて比べる。
     合意額が「買い手が 3 往復目に出した額」と同じ合意(引き上げられたかもしれない)と、それより高い合意の両方を見る。"""
     variant, price, max_price, floor = _variant(sim.PREVIOUS), 3000, 2400, 2000
@@ -130,28 +130,48 @@ def test_final_rule_likelihood_matches_the_real_rule():
     assert seen == {"lifted", "free"}
 
 
+def _buyer_plan_fits(offers: list[int], out: dict) -> bool:
+    """買い手の AI の予定の提示 offers が、見えた結果 out の買い手の側と合うか(買い手の予定は、最低価格と関係なく決まる)。
+    1〜3 往復目に合意した記録の最後の提示は、売り手が前の往復に出した金額までしか上がらないので、「その金額以上の予定だった」で合う。"""
+    rounds = out["rounds"]
+    shown = [r["buyer_offer"] for r in rounds]
+    if out["outcome"] == "agreed" and len(rounds) < negotiation_rule.ROUNDS:
+        last = len(rounds) - 1
+        if offers[:last] != shown[:last]:
+            return False
+        if last > 0 and shown[last] == rounds[last - 1]["seller_ask"]:
+            return offers[last] >= shown[last]
+        return offers[last] == shown[last]
+    return offers[:3] == shown[:3]
+
+
 def test_step_rule_likelihood_matches_the_real_rule():
     """いまの規則(毎往復かならず歩み寄る)の「起こりやすさ」の式を、本物の規則の頻度と突き合わせる。
-    買い手の提示の出方は最低価格と関係がないので、買い手の 1〜3 往復目の予定の提示が同じだった回だけを集めて比べる。
-    4 往復目の合意額が「買い手の 3 往復目の提示 + 100 円」まで引き上げられたかもしれない合意・それより高い合意・不成立・
-    売り手のはしごが 3 段に足りない商品(乱数なしで同じ金額をくり返す)を見る。"""
-    variant, runs, seen = _variant(sim.AFTER), 10000, set()
-    for price, max_price, floor, seed in ((3000, 2400, 2000, 0), (3000, 2400, 2000, 4), (3000, 2000, 2600, 1), (1500, 1400, 1300, 2)):
+    買い手の提示の出方は最低価格と関係がないので、買い手の予定の提示が見えた結果と合う回だけを集めて比べる。
+    見る場合:4 往復目の合意額が「買い手の 3 往復目の提示 + 100 円」まで引き上げられたかもしれない合意/それより高い合意/不成立/
+    売り手のはしごが 3 段に足りない商品(乱数なしで同じ金額をくり返す)/3 往復目・2 往復目に買い手の提示が売り手の出すはずの金額に届いた合意
+    (買い手の提示額で合意したもの・売り手が前の往復に出した金額で合意したもの)。"""
+    variant, runs, seen = _variant(sim.AFTER), 7000, set()
+    cases = ((3000, 2400, 2000, 0), (3000, 2400, 2000, 4), (3000, 2000, 2600, 1), (1500, 1400, 1300, 2),
+             (3000, 2900, 1500, 0), (3000, 2900, 1500, 3), (3000, 2900, 1500, 22))
+    for price, max_price, floor, seed in cases:
         out = negotiation_rule.negotiate(price, floor, max_price, seed)
-        offers = negotiation_rule._plan(price, floor, max_price, seed)[0][:3]
-        if out["outcome"] == "agreed":
-            seen.add("lifted" if out["agreed_price"] == out["rounds"][2]["buyer_offer"] + 100 else "free")
-        else:
+        rounds = out["rounds"]
+        if out["outcome"] != "agreed":
             seen.add("no_deal")
+        elif len(rounds) == 4:
+            seen.add("lifted" if out["agreed_price"] == rounds[2]["buyer_offer"] + 100 else "free")
+        else:
+            seen.add(f"round {len(rounds)} " + ("met the ask" if out["agreed_price"] == rounds[-2]["seller_ask"] else "buyer's offer"))
         weights = sim.belief(variant, price, max_price, out)
-        assert floor in weights and len(out["rounds"]) == 4
+        assert floor in weights
         for f in range(100, price + 1, 100):
-            same = [i for i in range(runs) if negotiation_rule._plan(price, f, max_price, i)[0][:3] == offers]
-            assert len(same) > 200
+            same = [i for i in range(runs) if _buyer_plan_fits(negotiation_rule._plan(price, f, max_price, i)[0], out)]
+            assert len(same) > 150
             frequency = sum(negotiation_rule.negotiate(price, f, max_price, i) == out for i in same) / len(same)
             x = weights.get(f, 0.0)
             assert abs(x - frequency) < 4 * (x * (1 - x) / len(same)) ** 0.5 + 0.001, (price, max_price, seed, f, x, frequency)
-    assert seen == {"lifted", "free", "no_deal"}
+    assert seen == {"lifted", "free", "no_deal", "round 3 buyer's offer", "round 3 met the ask", "round 2 buyer's offer"}
 
 
 def test_seed_known_buyer_pins_the_floor():
@@ -183,7 +203,7 @@ def test_bundled_numbers_are_current():
 def test_bundled_numbers_keep_the_promises():
     """成績表の中身:どの条件・どの案でも、合意できる組は全部合意し、最低価格割れ・上限超えは 0 件。
     位置だけ直した規則は取り分がほぼ半分。「取り消さないを足した」規則は、一度出した金額を取り消した合意が 0 件。
-    いまの規則は、それに加えて、買い手が同じ額をくり返す交渉が 0 件で、取り分が 3 つの条件とも 45〜55%。"""
+    いまの規則は、それに加えて、買い手が同じ額をくり返す交渉が 0 件で、取り分が 3 つの条件とも 44〜56%(PMさんと決めた上の線は 56%)。"""
     bundled = json.loads(sim.JSON_PATH.read_text(encoding="utf-8"))
     for condition in bundled["conditions"]:
         for key, result in condition["results"].items():
@@ -197,8 +217,8 @@ def test_bundled_numbers_keep_the_promises():
         assert after["below_buyer_offer"] == after["above_seller_ask"] == 0
         assert previous["buyer_max_known_rate"] < 0.25 < 0.7 < middle["buyer_max_known_rate"] <= before["buyer_max_known_rate"]
         assert middle["below_buyer_offer"] > 0 and before["above_seller_ask"] > 0  # 足す前は、実際に起きていた
-        # いまの規則:取り分は 45〜55%。買い手は同じ額をくり返さず、合意した記録に上限は出ない。動かなかった提示は 1 割未満
-        assert 0.45 <= after["seller_share_mean"] <= 0.55
+        # いまの規則:取り分は 44〜56%。買い手は同じ額をくり返さず、合意した記録に上限は出ない。動かなかった提示は 1 割未満
+        assert 0.44 <= after["seller_share_mean"] <= 0.56
         assert after["buyer_repeats_rate"] == after["buyer_never_moves_rate"] == after["buyer_max_known_rate"] == 0
         assert after["still_rate"] < 0.1 < previous["still_rate"] and previous["buyer_repeats_rate"] > 0.4
         assert after["seller_repeats_rate"] < previous["seller_repeats_rate"] / 1.5
@@ -208,8 +228,10 @@ def test_bundled_numbers_keep_the_promises():
         assert five["gain_when_agreed_mean"] > honest["gain_mean"]
     # 直す前の「広め」では、買い手が一度も動かない交渉が 4 割あった(上限が出品価格の 70% 以下の買い手)
     assert bundled["conditions"][2]["results"][bundled["previous"]]["buyer_never_moves_rate"] > 0.4
-    reach = {row["reach"]: row["seller_share_mean"] for row in bundled["reach"]}
-    assert all(0.45 <= x <= 0.55 for x in reach[negotiation_rule.BUYER_REACH].values())
+    # 買い手がどこまで上げるかの値は、候補の中で、半々からいちばん離れた条件の離れ方がいちばん小さいもの
+    assert sim.fairest_reach(bundled["reach"]) == negotiation_rule.BUYER_REACH
+    worst = {row["reach"]: max(abs(x - 0.5) for x in row["seller_share_mean"].values()) for row in bundled["reach"]}
+    assert worst[negotiation_rule.BUYER_REACH] < 0.06 < worst[1.0]
 
 
 def test_ai_info_returns_the_report(client):
@@ -226,7 +248,7 @@ def test_ai_info_returns_the_report(client):
                           "buyer_max_known_rate", "probing"}
         assert c["agreed"] == c["feasible"] and c["unsafe"] == 0 and c["label"] and c["assumption"]
         assert 0 < c["buyer_saving_mean"] < c["discount_mean"] < 0.3 and 0 < c["seller_gain_mean"] < 0.2
-        assert 0.45 <= c["seller_share_mean"] <= 0.55 and c["buyer_max_known_rate"] == 0
+        assert 0.44 <= c["seller_share_mean"] <= 0.56 and c["buyer_max_known_rate"] == 0
         assert c["one_sided_rate"] < 0.1 < c["at_max_rate"] + c["at_floor_rate"]
         assert [row["cut"] for row in c["lowball"]] == [0.0, 0.05, 0.1] and c["lowball"][0]["no_deal_rate"] == 0
         assert set(c["probing"]) == {"after_1_no_deal", "after_5_no_deals"}

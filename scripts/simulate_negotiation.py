@@ -58,7 +58,7 @@ CONDITIONS = [
 # 比べる規則。share = 最後の合意額の位置の範囲。rule は:
 #   old  = 2026-12-07 のはじめまでの規則(negotiate_before)
 #   new  = 最後の往復を「最低価格と上の端のあいだの位置」にした規則(old.negotiate に hold_offer=False を渡す)
-#   hold = new に「どちらの AI も、一度出した金額を取り消さない」を足した規則(old.negotiate。2026-12-07 の最後の版)
+#   hold = new に「どちらの AI も、一度出した金額を取り消さない」を足した規則(old.negotiate。2026-12-07 の夕方の版。やりとりを直す前)
 #   step = hold を「どちらの AI も、限度に達していない限り毎往復かならず歩み寄る」形に作り直した、いまの規則(rule.negotiate)
 # old・new・hold は、その日の規則の写し scripts/negotiation_rule_1207.py で動かす(本番の規則を直しても、直す前の数字が変わらないように)
 VARIANTS = [
@@ -70,13 +70,13 @@ VARIANTS = [
     {"key": "b_15_85", "rule": "new", "share": [0.15, 0.85], "label": "案B 4 往復目は 15〜85% の位置"},
     {"key": "b_10_90", "rule": "new", "share": [0.1, 0.9], "label": "案B 4 往復目は 10〜90% の位置"},
     {"key": "b_0_100", "rule": "new", "share": [0.0, 1.0], "label": "案B 4 往復目は 0〜100% の位置"},
-    {"key": "final", "rule": "hold", "share": [0.15, 0.85], "label": "15〜85% の位置 + 一度出した金額を取り消さない(2026-12-07 の規則)"},
+    {"key": "final", "rule": "hold", "share": [0.15, 0.85], "label": "15〜85% の位置 + 一度出した金額を取り消さない(やりとりを直す前の規則)"},
     {"key": "now", "rule": "step", "share": [0.15, 0.85], "label": "いまの規則(毎往復かならず歩み寄る)"},
 ]
 CHOSEN = "b_15_85"  # 位置の範囲を選ぶ手順(select)で残る案。rule.SETTLE_SHARE と同じであること(simulate で確かめる)
-PREVIOUS = "final"  # 2026-12-07 の規則。CHOSEN に「一度出した金額を取り消さない」を足したもの
+PREVIOUS = "final"  # やりとりを直す前の規則(2026-12-07 の夕方の版)。CHOSEN に「一度出した金額を取り消さない」を足したもの
 AFTER = "now"       # いまの規則。PREVIOUS を、毎往復かならず歩み寄る形に作り直したもの
-REACH_CANDIDATES = [0.5, 0.65, 0.75, 1.0]  # 買い手が 3 往復目までに進む範囲(rule.BUYER_REACH)の候補。取り分だけを比べる
+REACH_CANDIDATES = [0.5, 0.55, 0.6, 0.65, 0.75, 1.0]  # 買い手が 3 往復目までに進む範囲(rule.BUYER_REACH)の候補。取り分だけを比べる
 LOWBALL = [0.05, 0.10]  # 「上限を低めに入れる買い手」が、本当の上限から下げる割合
 
 
@@ -85,7 +85,7 @@ def negotiate_before(price: int, floor: int, max_price: int, seed, settle_share=
     """2026-12-07 までの規則の写し(直す前の数字を出すためだけに残してある。本番では使わない)。
     いまの規則との違いは最後の往復だけ:提示が届けば「2 つの中間」、届かなければ「買い手の上限」で合意していた。
     settle_share を変えると「届かなかったときだけ、最低価格と上限のあいだの位置で合意」(案A)になる。
-    歩み寄る幅は old._steps をそのまま使うので、同じ seed なら、2026-12-07 の規則と 3 往復目までまったく同じ提示になる。"""
+    歩み寄る幅は old._steps をそのまま使うので、同じ seed なら、やりとりを直す前の規則と 3 往復目までまったく同じ提示になる。"""
     if max_price >= price:
         return {"outcome": rule.AGREED, "agreed_price": price, "rounds": [{"round": 1, "buyer_offer": price, "seller_ask": price}]}
     start = min(max_price, price * old.START_PERCENT // 100)
@@ -342,6 +342,20 @@ def _path_probability(price: int, limit: int, seen: list[int]) -> float:
     return p
 
 
+def _next_ask_at_most(price: int, limit: int, round_index: int, value: int) -> float:
+    """売り手の下限が limit のとき、round_index + 1 往復目(1〜3 往復目)に売り手の AI が出すはずの金額が、value 以下である確率。"""
+    top = (math.ceil(price / UNIT) - 1) * UNIT
+    steps = 0 if limit == price else (top - limit) // UNIT + 1
+
+    def ask_of(step: int) -> int:
+        return price if step == 0 else top - (step - 1) * UNIT
+
+    if steps < rule.ROUNDS - 1:
+        return 1.0 if ask_of(min(round_index, steps)) <= value else 0.0
+    low, high = round_index * steps // (rule.ROUNDS - 1), (round_index + 1) * steps // (rule.ROUNDS - 1)
+    return sum(ask_of(step) <= value for step in range(low, high)) / (high - low)
+
+
 def likelihood_step(price: int, max_price: int, out: dict, floor: int) -> float:
     """いまの規則で、最低価格が floor のとき、買い手に見えた結果 out(売り手の提示・結果・合意額)が起こる確率。0 なら、ありえない候補。"""
     if max_price >= price:
@@ -351,8 +365,10 @@ def likelihood_step(price: int, max_price: int, out: dict, floor: int) -> float:
         return 0.0
     asks = [r["seller_ask"] for r in rounds]
     settled = agreed is not None and len(rounds) == rule.ROUNDS  # 最後の往復で、規則が決めた金額で合意した
-    seen = asks[:-1] if settled else asks  # 売り手の AI が自分で出した提示(最後の往復で合意したときの 4 つ目は、合意額に置きかわっている)
-    factor = 1.0  # 1〜3 往復目の合意額(2 つの中間)は、見えている提示だけで決まる。最低価格によらない
+    early = agreed is not None and len(rounds) < rule.ROUNDS     # 1〜3 往復目に、買い手の提示が、売り手の出すはずの金額に届いた
+    # 売り手の AI が自分で出した提示。合意した往復の売り手の提示は、合意額に置きかわっている(売り手が出すはずだった金額は見えない)
+    seen = asks[:-1] if agreed is not None else asks
+    factor = 1.0
     if settled:
         previous = rounds[-2]
         ceiling = min(max_price, previous["seller_ask"])
@@ -366,11 +382,20 @@ def likelihood_step(price: int, max_price: int, out: dict, floor: int) -> float:
     else:  # 下限は見えていない:ありうる下限(下げる割合が 0.60〜0.90 のどこか)を全部足す
         gap = price - floor
         low = max(floor, math.ceil((price - gap * rule.SELLER_LAST_STEP_MAX) / UNIT) * UNIT)
-        high = min(min(seen), math.ceil((price - gap * rule.SELLER_LAST_STEP_MIN) / UNIT) * UNIT)
+        high = min(min(seen, default=price), math.ceil((price - gap * rule.SELLER_LAST_STEP_MIN) / UNIT) * UNIT)
         limits = [x for x in range(low // UNIT * UNIT, high + 1, UNIT) if x < price]
         if high >= price:
             limits.append(price)
-    return factor * sum(_limit_probability(price, floor, limit) * _path_probability(price, limit, seen) for limit in limits)
+    # 1〜3 往復目の合意:分かるのは「売り手がその往復に出すはずだった金額は、買い手の提示以下だった」ことだけ。
+    # 合意額が、売り手が前の往復に出した金額と同じとき(買い手がそこまで上げた)は、売り手の次の金額は必ずそれ以下なので、何も分からない
+    crossed_at = agreed if early and not (seen and agreed == seen[-1]) else None
+    total = 0.0
+    for limit in limits:
+        p = _limit_probability(price, floor, limit) * _path_probability(price, limit, seen)
+        if p and crossed_at is not None:
+            p *= _next_ask_at_most(price, limit, len(seen), crossed_at)
+        total += p
+    return factor * total
 
 
 def belief(variant: dict, price: int, max_price: int, out: dict) -> dict[int, float]:
@@ -479,7 +504,7 @@ def measure(condition: dict, variant: dict, cases: list[tuple[int, int, int]]) -
             buyer_repeats += any(buyer_still)
             seller_repeats += any(seller_still)
             buyer_never_moves += all(buyer_still)
-            # 売り手が同じ金額をくり返したあと(「これ以上は難しい」と言ったあと)、最後の往復でそれより安い金額で合意した
+            # 売り手が同じ金額をくり返したあと、最後の往復でそれより安い金額で合意した
             lower_after_holding += out["outcome"] == rule.AGREED and any(seller_still[:-1]) and asks[-1] < asks[-2]
         if out["outcome"] != rule.AGREED:
             continue
@@ -596,6 +621,11 @@ def measure_reach(conditions: list[dict]) -> list[dict]:
     return out
 
 
+def fairest_reach(reach: list[dict]) -> float:
+    """候補の選び方:3 つの条件のうち、売り手の取り分が半々(50%)からいちばん離れた条件を見て、その離れ方がいちばん小さい候補。"""
+    return min(reach, key=lambda row: max(abs(x - 0.5) for x in row["seller_share_mean"].values()))["reach"]
+
+
 def measure_lowball(condition: dict, cases: list[tuple[int, int, int]]) -> list[dict]:
     """買い手が、本当の上限より低い金額を上限として入れたら得か(いまの規則で)。合意できる組だけで数える。
     得 = 本当の上限 − 合意額(不成立なら 0 円)を、本当の上限で割ったもの。正直に入れたときと比べる。"""
@@ -636,9 +666,9 @@ def simulate() -> dict:
     if selection["chosen"] != CHOSEN:
         raise SystemExit(f"選び方の手順で残る案({selection['chosen']})と、CHOSEN({CHOSEN})が違う。どちらかを直すこと")
     reach = measure_reach(CONDITIONS)
-    fair = [r["reach"] for r in reach if all(SHARE_OK[0] <= x <= SHARE_OK[1] for x in r["seller_share_mean"].values())]
-    if fair != [rule.BUYER_REACH]:
-        raise SystemExit(f"取り分が 3 つの条件とも {SHARE_OK} に入る候補({fair})と、rule.BUYER_REACH({rule.BUYER_REACH})が違う")
+    best = fairest_reach(reach)
+    if best != rule.BUYER_REACH:
+        raise SystemExit(f"半々からいちばん離れない候補({best})と、rule.BUYER_REACH({rule.BUYER_REACH})が違う。どちらかを直すこと")
     return {
         "what": "AI 同士の価格交渉の規則のシミュレーション(人の交渉のデータではない。最低価格と上限の置き方は仮定)",
         "generated_by": "scripts/simulate_negotiation.py",
@@ -673,7 +703,8 @@ def report(sim: dict) -> str:
     def spread(key: str, pick) -> str:
         """3 つの条件での、いちばん小さい値〜いちばん大きい値(%)。"""
         values = [pick(c["results"][key]) for c in sim["conditions"]]
-        return f"{round(min(values) * 100)}〜{round(max(values) * 100)}%"
+        low, high = round(min(values) * 100), round(max(values) * 100)
+        return f"{low}%" if low == high else f"{low}〜{high}%"
 
     def share_range(key: str) -> str:
         return spread(key, lambda r: r["seller_share_mean"])
@@ -705,7 +736,7 @@ def report(sim: dict) -> str:
         f"- 出品価格は {'・'.join(f'¥{p:,}' for p in sim['prices'])} から同じ確率で選ぶ。最低価格と上限は 100 円単位。上限は出品価格より低い"
         "(出品価格以上を出せる買い手は、交渉なしで出品価格で合意するので入れていない)。",
         "- 乱数の種を決めてあるので、何度流しても同じ数字になる。",
-        "- 直す前の規則(2026-12-07 までの 3 つ)は、その日の規則の写し `scripts/negotiation_rule_1207.py` で動かしている。本番で動くのは「いまの規則」だけ。",
+        "- 直す前の規則(やりとりを直す前までの 3 つ)は、2026-12-07 の夕方の規則の写し `scripts/negotiation_rule_1207.py` で動かしている。本番で動くのは「いまの規則」だけ。",
         "",
         "## 測ったこと",
         "",
@@ -731,11 +762,12 @@ def report(sim: dict) -> str:
         f"- **直す前**:{labels[before]}。4 往復目は、提示が届けば「2 つの中間」、届かなければ「買い手の上限」で合意。",
         f"- **位置だけ直した**:4 往復目の合意額を、最低価格と上の端のあいだの {low}〜{high}% の位置(乱数)にした"
         "(上の端 = 買い手の上限と、売り手が 3 往復目に見せた提示の低いほう)。",
-        "- **取り消さないを足した**(2026-12-07 の最後の版):さらに「どちらの AI も、一度出した金額を取り消さない」を足した。合意額は、前の往復に買い手が出した額より安くせず、"
+        "- **取り消さないを足した**(2026-12-07 の夕方の版):さらに「どちらの AI も、一度出した金額を取り消さない」を足した。合意額は、前の往復に買い手が出した額より安くせず、"
         "売り手が見せた額より高くしない。あわせて、4 往復目で合意するときは、記録の買い手の 4 往復目の提示を合意額にした"
         "(それまでは買い手の上限そのもので、出品者は記録から上限を読み取れた)。",
-        "- **いまの規則**(2026-12-08):提示の出し方を作り直した。どちらの AI も、限度に達していない限り、毎往復かならず歩み寄る。"
-        "買い手は上限より下から始める(それまでは、上限が出品価格の 70% 以下なら 1 往復目から上限を出して動けなかった)。くわしくは下の「やりとりを直した」。",
+        "- **いまの規則**(2026-12-07 の夜):提示の出し方を作り直した。どちらの AI も、限度に達していない限り、毎往復かならず歩み寄る。"
+        "買い手は上限より下から始める(それまでは、上限が出品価格の 70% 以下なら 1 往復目から上限を出して動けなかった)。"
+        "1〜3 往復目に買い手の提示が売り手の出すはずの金額に届いたら、2 つの中間ではなく、買い手の提示額で合意する。くわしくは下の「やりとりを直した」。",
         "",
         "| 条件 | 規則 | 売り手の取り分(平均) | 買い手の上限ちょうどの合意 | 最低価格ちょうどの合意 | 最低価格を言い当てられる割合 | 有力な候補の数(中央値) | 買い手の上限が出品者に分かる合意 | 出した金額を取り消した合意 | 動かなかった提示 | 買い手が一度も動かない交渉 | 安全に反した件数 | 合意 / 合意できる組 |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -782,7 +814,7 @@ def report(sim: dict) -> str:
         "(例外は、上限が 300 円以下で、上げられる 100 円単位が 3 回分に足りない買い手。この条件には入っていない)。不成立のときは、どの規則でも、買い手の 4 往復目の提示は上限になる。",
         "- 4 往復目の金額は、2 つの AI の歩み寄りだけではなく、規則が決めている。画面では、4 往復目の下に「最後の往復の金額は規則が決めました」と添えている。",
         "",
-        "## やりとりを直した(2026-12-08)",
+        "## やりとりを直した(2026-12-07 の夜)",
         "",
         "見つかったこと(ふうたが試し台で見つけた):2026-12-07 までの規則は、歩み寄る割合(乱数)を掛けてから 100 円単位に丸めて提示を出していた。"
         "丸めた結果が前の往復と同じ金額になることが多く、上限が出品価格の 70% 以下の買い手は 1 往復目から上限を出して、最後まで動けなかった。"
@@ -798,27 +830,37 @@ def report(sim: dict) -> str:
         f"- 売り手のはしご:出品価格から「売り手の AI が自分から見せる下限」まで。下限 = 出品価格から、最低価格との差の {round(rule.SELLER_LAST_STEP_MIN * 100)}〜{round(rule.SELLER_LAST_STEP_MAX * 100)}%(乱数)"
         "だけ下げた金額(100 円単位に切り上げ)。ここは前の規則と同じで、最低価格そのものは見せない。",
         "- 4 往復目で合意するときは、買い手の AI も歩み寄る:合意額は、買い手が 3 往復目に出した提示より 100 円以上高くする(上の端までしか上げない)。",
-        "- せりふ(定型文と、Gemini への指示)を「動いた/動けない/合意/不成立」で分けた。動けない往復は「これ以上は難しいです」、"
-        "不成立の最後は「残念ですが、…今回は見送ります」。前の往復と同じ金額を出した側のせりふに「歩み寄」が入っていたら、Gemini のせりふは使わない。",
+        "- 1〜3 往復目に、買い手の提示が「売り手がその往復に出すはずの金額」以上になったら、売り手は買い手の提示額で受ける"
+        "(買い手は、売り手が前の往復に出した金額より高くは出さない)。記録の売り手の提示も合意額になる。はじめは 2 つの中間で合意していたので、"
+        "「¥9,400 出す」と言う買い手に売り手が ¥9,100 で売り、記録とせりふで「¥8,800 のつもりでした」と、売り手がどこまで下げる気だったかを明かしていた。",
+        "- せりふ(定型文と、Gemini への指示)を「動いた/動けない/合意/不成立」で分けた。不成立の最後は「残念ですが、…今回は見送ります」。"
+        "前の往復と同じ金額を出した側のせりふに「歩み寄」が入っていたら、Gemini のせりふは使わない。",
+        "- 売り手には「これ以上のお値下げは難しいです」と言わせない。同じ金額をくり返す往復は「¥◯◯でお願いできればと思います」。"
+        "売り手の AI がくり返す金額は「自分から見せる下限」で、本当の最低価格ではないので、限界だと言わせると、最後の往復で規則がそれより安い金額を決めたときに嘘になる"
+        "(はじめは言わせていた)。売り手のせりふに「難しい」が入った Gemini のせりふも使わない(不成立で終わる最後の往復だけは別)。"
+        "買い手が同じ金額をくり返すのは本当の上限に着いたときだけなので、買い手は「これ以上は難しいです」と言う。",
         "",
-        "| 条件 | 規則 | 動かなかった提示(2 往復目から) | 買い手が同じ額をくり返した交渉 | 売り手が同じ額をくり返した交渉 | 買い手が一度も動かない交渉 | 「難しい」のあと、最後に下げて合意 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| 条件 | 規則 | 動かなかった提示(2 往復目から) | 買い手が同じ額をくり返した交渉 | 売り手が同じ額をくり返した交渉 | 買い手が一度も動かない交渉 | 売り手が同じ額をくり返したあと、最後に下げて合意 | 1〜3 往復目に合意 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for c in sim["conditions"]:
-        for key, name in ((previous, "直す前(2026-12-07 の規則)"), (after, "**いまの規則**")):
+        for key, name in ((previous, "直す前(取り消さないを足した規則)"), (after, "**いまの規則**")):
             r = c["results"][key]
             lines.append(f"| {c['label']} | {name} | {_pct(r['still_rate'])} | {_pct(r['buyer_repeats_rate'])} | {_pct(r['seller_repeats_rate'])} "
-                         f"| {_pct(r['buyer_never_moves_rate'])} | {_pct(r['lower_after_holding_rate']) if key == after else '—'} |")
+                         f"| {_pct(r['buyer_never_moves_rate'])} | {_pct(r['lower_after_holding_rate'])} | {_pct(1 - r['last_round_rate'])} |")
     lines += [
         "",
         "いまの規則で残っているもの(隠さずに書く):",
         "",
         f"- **売り手が同じ額をくり返す交渉が {spread(after, lambda r: r['seller_repeats_rate'])} ある。** 最低価格が出品価格に近くて(差が 300〜400 円より小さい。安い商品に多い)、"
-        "売り手の AI が下げられる 100 円単位が 3 回分に足りない交渉。限度に着いたあとは動けないので、その往復のせりふは「これ以上のお値下げは難しいです」になる"
-        "(「歩み寄って」とは言わない)。この条件では出品価格の 6 つに 1 つが ¥1,500 なので、多めに出ている。",
-        f"- **「難しい」と言った売り手の AI が、最後の往復で下げて合意することがある(合意の {spread(after, lambda r: r['lower_after_holding_rate'])})。** "
-        "売り手の AI の「限度」は、自分から見せる下限で、本当の最低価格ではない(最低価格そのものを見せないため)。最後の往復の金額は、両方の本当の限度を知っている規則が決めるので、"
-        "その下限より安くなることがある。そのときのせりふは「わかりました。最後ですので、¥◯◯でお譲りします」。画面には「最後の往復の金額は規則が決めました」と出る。",
+        "売り手の AI が下げられる 100 円単位が 3 回分に足りない交渉。下限に着いたあとは動かないので、その往復のせりふは「¥◯◯でお願いできればと思います」になる"
+        "(「歩み寄って」とも「これ以上は難しい」とも言わない)。この条件では出品価格の 6 つに 1 つが ¥1,500 なので、多めに出ている。",
+        f"- **同じ金額をくり返した売り手の AI が、最後の往復で下げて合意することがある(合意の {spread(after, lambda r: r['lower_after_holding_rate'])})。** "
+        "売り手の AI がくり返す金額は、自分から見せる下限で、本当の最低価格ではない(最低価格そのものを見せないため)。最後の往復の金額は、両方の本当の限度を知っている規則が決めるので、"
+        "その下限より安くなることがある。売り手は限界だと言っていないので、嘘にはならない。そのときのせりふは「わかりました。最後ですので、¥◯◯でお譲りします」。"
+        "画面には「最後の往復の金額は規則が決めました」と出る。",
+        f"- 1〜3 往復目に合意する(買い手の提示が、売り手の出すはずの金額に届く)のは、合意の {spread(after, lambda r: 1 - r['last_round_rate'])}。"
+        "残りは 4 往復目で、金額は規則が決める。",
         "- 買い手の AI が同じ額をくり返すのは、上限が 300 円以下のときだけ(この条件には無い。わざと ¥100 を入れて探る買い手は、2 往復目から「これ以上は難しいです」になる)。",
         "",
         "### 買い手がどこまで上げるか(`BUYER_REACH`)",
@@ -834,9 +876,13 @@ def report(sim: dict) -> str:
         lines.append(f"| {name} | " + " | ".join(_pct(row["seller_share_mean"][c["key"]]) for c in sim["conditions"]) + " |")
     lines += [
         "",
-        f"3 つの条件とも {round(SHARE_OK[0] * 100)}〜{round(SHARE_OK[1] * 100)}% に入るのは {round(sim['rule']['buyer_reach'] * 100)}% だけだったので、それにした"
-        "(この基準は、位置の範囲を選んだときの手順 2 と同じ。候補の数字を見てから選んでいる。流すたびに、いまの値がこの基準を満たす唯一の候補かを確かめる)。"
+        f"選び方:3 つの条件のうち、半々(50%)からいちばん離れた取り分を見て、その離れ方がいちばん小さい候補 → **{round(sim['rule']['buyer_reach'] * 100)}%**"
+        f"(取り分は {'・'.join(_pct(c['results'][after]['seller_share_mean']) for c in sim['conditions'])})。"
+        "候補の数字を見てから決めた選び方で、数字を見る前に決めた基準ではない(流すたびに、いまの値がこの選び方で残る候補かを確かめる)。"
         "範囲を狭くするほど買い手に、広くするほど売り手に寄る。",
+        "",
+        "やりとりを直した直後は 65% だった。そのあと、1〜3 往復目の合意を「2 つの中間」から「買い手の提示額」に変えたので、"
+        "1〜3 往復目の合意が多い「広め」の条件で売り手の取り分が増えた(65% のままだと、上の表の 65% の行)。それで選び直した。",
         "",
         "## 利用者から見た得(いまの規則)",
         "",
@@ -903,8 +949,9 @@ def report(sim: dict) -> str:
         "5. **どちらの AI も、一度出した金額を取り消さない**(合意額は、前の往復に買い手が出した額以上・売り手が見せた額以下。2026-12-07)。"
         "足した理由は、上の「自然さ(金額)」。"
         f"代わりに失ったもの:手順 2 の「3 つの条件とも {round(SHARE_OK[0] * 100)}〜{round(SHARE_OK[1] * 100)}%」が成り立たなくなった(取り分は {share_range(previous)})。",
-        "6. **どちらの AI も、限度に達していない限り、毎往復かならず歩み寄る**(2026-12-08)。足した理由は、上の「やりとりを直した」。"
-        f"買い手が上限の近くまで上げすぎないようにしたので、取り分は {share_range(after)} になり、手順 2 の範囲にまた入った。"
+        "6. **どちらの AI も、限度に達していない限り、毎往復かならず歩み寄る**(2026-12-07 の夜)。足した理由は、上の「やりとりを直した」。"
+        f"買い手が上限の近くまで上げすぎないようにしたので、取り分は {'・'.join(_pct(c['results'][after]['seller_share_mean']) for c in sim['conditions'])} になった"
+        f"(手順 2 の {round(SHARE_OK[0] * 100)}〜{round(SHARE_OK[1] * 100)}% に、0.2 ポイント届かない条件が 1 つある)。"
         f"代わりに失ったもの:有力な候補の数(中央値)は {'・'.join(_count(c['results'][after]['floor_after_agreement']['likely_median']) for c in sim['conditions'])} 通りで、"
         f"手順 3 の「直す前({'・'.join(_count(c['results'][before]['floor_after_agreement']['likely_median']) for c in sim['conditions'])} 通り)を下回らない」は成り立たない条件がある。",
         "",
@@ -943,8 +990,10 @@ def report(sim: dict) -> str:
         "- **1〜3 往復目の提示**:出品価格から下限までの 100 円きざみの「はしご」を 3 つの帯に分け、帯ごとに 1 段を同じ確率で選ぶ。だから、見えた提示になる確率は「帯の段数の逆数」を掛けたもの。"
         "不成立のときは 4 往復目の提示が下限そのものなので、下限は 1 つに決まる。合意したときは下限が見えないので、ありうる下限を全部足す。",
         "- **4 往復目の合意額**:位置は一様な乱数なので、「位置で決めた金額」がある額になる確率は、下げ幅の四捨五入を逆算して出せる(`_share_probability`)。"
-        "合意額が「買い手の 3 往復目の提示 + 100 円」(上の端まで)と同じときは、位置で決めた金額がそれ以下だった場合を全部ふくめる(買い手には区別できない)。"
-        "1〜3 往復目の合意額は、見えている提示だけで決まる(最低価格によらない)。",
+        "合意額が「買い手の 3 往復目の提示 + 100 円」(上の端まで)と同じときは、位置で決めた金額がそれ以下だった場合を全部ふくめる(買い手には区別できない)。",
+        "- **1〜3 往復目の合意**:合意額は買い手の提示(か、売り手が前の往復に出した金額)で、売り手がその往復に出すはずだった金額は見えない。"
+        "買い手に分かるのは「その金額は、買い手の提示以下だった」ことだけなので、帯の中でそうなる段の割合を掛ける"
+        "(合意額が、売り手が前の往復に出した金額と同じときは、次の金額は必ずそれ以下なので、何も分からない)。",
         "- どれも数えられるので、積分は使わない。**買い手自身の提示**は、最低価格と関係なく決まるので、式に入れていない。",
         "",
         "2026-12-07 までの規則(`likelihood`):売り手の下げ方は、4 往復目の割合 s4(0.60〜0.90 の一様な乱数)と、1〜3 往復目の割合 s4 × u"
@@ -972,7 +1021,7 @@ def report(sim: dict) -> str:
         lines.append("| | 言い当てられる割合 | " + " | ".join(_pct(p[k]["guess_rate"]) for k in order) + " |")
     lines += [
         "",
-        f"- 2026-12-07 の規則では、不成立 1 回のあと {probing_range('probing_previous', 'after_1_no_deal')}、5 回のあと {probing_range('probing_previous', 'after_5_no_deals')}。"
+        f"- やりとりを直す前の規則では、不成立 1 回のあと {probing_range('probing_previous', 'after_1_no_deal')}、5 回のあと {probing_range('probing_previous', 'after_5_no_deals')}。"
         f"いまの規則は {probing_range('probing', 'after_1_no_deal')}・{probing_range('probing', 'after_5_no_deals')} で、ほぼ同じ(売り手が最後に見せる下限の決め方は変えていない)。",
         f"- 右端の列は、乱数の種を買い手が作れた 2026-12-07 のはじめまでの本番の場合(その日の規則で {probing_range('probing_previous', 'after_1_no_deal_seed_known')})。"
         "乱数の種をサーバーだけが作るようにしたので、いまは「不成立 1 回のあと」の列になる。",
@@ -984,9 +1033,9 @@ def report(sim: dict) -> str:
         "- 秘密の数字は、最低価格も上限も 100 円きざみ、買い手は交渉する前に何の見当も持っていない、と置いたもの。"
         "相場を知っている買い手は、もっと絞れる。1 円きざみで最低価格を決める売り手なら、ぴったり言い当てられる割合は下がる(金額の幅は同じくらい)。",
         "- 買い手が上限を正直に入れると置いている。低めに入れる買い手のほうが、得の平均は少し大きい(上の「上限を低めに入れる買い手は得か」)。",
-        f"- 取り分は、ちょうど半々ではない(いまの規則で {share_range(after)})。買い手が 3 往復目までにどこまで上げるかの割合は、この 3 つの条件の数字を見て決めた。"
+        f"- 取り分は、ちょうど半々ではない(いまの規則で {'・'.join(_pct(c['results'][after]['seller_share_mean']) for c in sim['conditions'])})。買い手が 3 往復目までにどこまで上げるかの割合は、この 3 つの条件の数字を見て決めた。"
         "条件が違えば、どちらかに寄る。",
-        "- 最低価格が出品価格に近い商品では、売り手の AI は早く限度に着いて、同じ金額をくり返す(「これ以上は難しいです」)。"
+        "- 最低価格が出品価格に近い商品では、売り手の AI は早く下限に着いて、同じ金額をくり返す(「¥◯◯でお願いできればと思います」)。"
         "そのあと、最後の往復で規則がそれより安い金額を決めて合意することがある(上の「やりとりを直した」)。",
         "- 1〜3 往復目の買い手の提示は、上限の手前で止まるので、3 往復目までに合意する交渉は少ない(合意のほとんどが 4 往復目で、金額は規則が決める)。",
         "- 不成立をくり返して探る買い手には、最低価格の範囲がかなり知られる(上の表)。防ぐには、売り手が見せる下げ幅を商品と買い手の組ごとに"

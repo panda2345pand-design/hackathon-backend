@@ -29,16 +29,17 @@ def test_same_seed_same_result():
 
 def test_fixed_example():
     """seed を決めれば結果は固定(乱数の列が変わっていないことの確認)。"""
-    # 出品 10,000 円・最低 6,000 円・上限 9,900 円:3 往復目に買い手の提示が売り手の提示を上回り、2 つの中間で合意
+    # 出品 10,000 円・最低 6,000 円・上限 9,900 円:3 往復目に買い手の提示が、売り手が出すはずだった金額(¥8,300)に届く。
+    # 売り手は買い手の提示額 ¥8,500 で受ける(記録に ¥8,300 は出ない)
     assert negotiate(price=10000, floor=6000, max_price=9900, seed=1) == {
-        "outcome": "agreed", "agreed_price": 8400,
+        "outcome": "agreed", "agreed_price": 8500,
         "rounds": [{"round": 1, "buyer_offer": 7300, "seller_ask": 9900}, {"round": 2, "buyer_offer": 7900, "seller_ask": 8800},
-                   {"round": 3, "buyer_offer": 8500, "seller_ask": 8300}]}
+                   {"round": 3, "buyer_offer": 8500, "seller_ask": 8500}]}
     # 出品 4,000 円・最低 3,200 円・上限 3,600 円:どちらも毎往復動き、4 往復目に最低価格と上限のあいだの金額で合意
     assert negotiate(price=4000, floor=3200, max_price=3600, seed=3) == {
         "outcome": "agreed", "agreed_price": 3400,
-        "rounds": [{"round": 1, "buyer_offer": 2800, "seller_ask": 4000}, {"round": 2, "buyer_offer": 3100, "seller_ask": 3800},
-                   {"round": 3, "buyer_offer": 3300, "seller_ask": 3700}, {"round": 4, "buyer_offer": 3400, "seller_ask": 3400}]}
+        "rounds": [{"round": 1, "buyer_offer": 2800, "seller_ask": 4000}, {"round": 2, "buyer_offer": 3000, "seller_ask": 3800},
+                   {"round": 3, "buyer_offer": 3200, "seller_ask": 3700}, {"round": 4, "buyer_offer": 3400, "seller_ask": 3400}]}
     # 出品 5,000 円・最低 4,200 円・上限 3,900 円(試し台の「不成立になる例」):両方が近づくが、届かずに不成立
     assert negotiate(price=5000, floor=4200, max_price=3900, seed=2) == {
         "outcome": "no_deal", "agreed_price": None,
@@ -114,25 +115,6 @@ def test_buyer_also_comes_closer_in_the_last_round():
         assert offered < out["agreed_price"] <= ceiling
         lifted += out["agreed_price"] == offered + 100
     assert four > 2000 and 0.1 < lifted / four < 0.7
-
-
-def test_middle_stays_between_the_previous_offers():
-    """1〜3 往復目の「2 つの中間」も、前の往復に買い手が出した額より安くせず、売り手が見せた額より高くしない
-    (提示が一気に動いた往復では、中間がその外に出ることがあった)。"""
-    rnd = random.Random(5)
-    early = 0
-    for i in range(20000):
-        price = rnd.choice([3000, 6500, 12000, 30000])
-        floor, max_price = rnd.randrange(price // 2, price + 1, 100), rnd.randrange(price // 2, price, 100)
-        out = negotiate(price, floor, max_price, i)
-        rounds = out["rounds"]
-        if out["outcome"] != "agreed" or not 2 <= len(rounds) <= 3:
-            continue
-        early += 1
-        previous = rounds[-2]
-        assert previous["buyer_offer"] <= out["agreed_price"] <= previous["seller_ask"]
-        assert rounds[-1]["seller_ask"] <= out["agreed_price"] <= rounds[-1]["buyer_offer"]  # その往復の 2 つの提示のあいだ、も変わらない
-    assert early > 500
 
 
 def test_buyer_max_is_not_in_the_record_when_agreed_in_the_last_round():
@@ -243,7 +225,7 @@ def test_tiny_prices():
 
 
 def _stays_put_only_at_its_limit(price, floor, max_price, seed, out):
-    """限度に達していない側は、毎往復かならず動く(2026-12-08 に足した性質)。
+    """限度に達していない側は、毎往復かならず動く(2026-12-07 の夜に足した性質)。
     買い手の限度 = 上限。売り手の限度 = その交渉で売り手の AI が自分から見せる下限(seller_limit)。
     売り手が同じ金額のままでよいのは、限度に着いているときと、買い手がその金額まで上げて合意したとき(売り手は受けるだけ)。"""
     rounds = out["rounds"]
@@ -358,14 +340,14 @@ def test_rule_text():
     assert "最後の往復" in text and "あいだ" in text  # 最後の往復の決め方(2026-12-07 に変えた)
     assert "実際の交渉では、Gemini はせりふだけ" in text  # Gemini を呼ばない試し台にも出る文なので、範囲を付けて言う
     assert "一度出した金額は取り消しません" in text
-    assert "毎往復かならず歩み寄ります" in text and "限度に達した AI" in text  # 2026-12-08 に足した
+    assert "毎往復かならず歩み寄ります" in text and "限度に達した AI" in text  # 2026-12-07 の夜に足した
 
 
 def test_fingerprint_changes_with_the_rule(monkeypatch):
     """規則の指紋:同じ規則なら同じ。規則の数字のどれを変えても、計算の中身を変えても、変わる。"""
     base = negotiation_rule.fingerprint()
     assert base == negotiation_rule.fingerprint() and len(base) == 16
-    assert negotiation_rule.constants() == {"rounds": 4, "start_percent": 70, "buyer_start_share": [0.7, 0.9], "buyer_reach": 0.65,
+    assert negotiation_rule.constants() == {"rounds": 4, "start_percent": 70, "buyer_start_share": [0.7, 0.9], "buyer_reach": 0.6,
                                             "unit": 100, "seller_last_step": [0.6, 0.9], "settle_share": [0.15, 0.85]}
     changes = [("START_PERCENT", 60), ("BUYER_START_SHARE", (0.5, 0.6)), ("BUYER_REACH", 1.0), ("SELLER_LAST_STEP_MIN", 0.5),
                ("SELLER_LAST_STEP_MAX", 0.95), ("UNIT", 10), ("SETTLE_SHARE", (0.4, 0.6)),
@@ -376,3 +358,31 @@ def test_fingerprint_changes_with_the_rule(monkeypatch):
         monkeypatch.undo()
     assert negotiation_rule.fingerprint() == base
 
+
+
+def test_when_offers_cross_the_seller_accepts_the_buyers_offer():
+    """1〜3 往復目に、買い手の提示が「売り手が次に出すはずの金額」以上になったら、売り手は買い手の提示額で受ける。
+    記録の売り手の提示も、その金額になる(売り手が出すはずだった金額は、記録に出さない)。
+    はじめは 2 つの中間で合意していたので、「¥9,400 出す」と言う買い手に売り手が ¥9,100 で売り、
+    記録とせりふで「¥8,800 のつもりだった」と、自分がどこまで下げる気だったかを明かしていた(PMさんが記録を読んで見つけた)。
+    買い手は、売り手が前の往復に出した金額より高くは出さない(そこまで上げれば売ってもらえるので、その金額で買う)。"""
+    rnd = random.Random(5)
+    early = met_previous_ask = 0
+    for i in range(20000):
+        price = rnd.choice([3000, 6500, 12000, 30000])
+        floor, max_price = rnd.randrange(price // 2, price + 1, 100), rnd.randrange(price // 2, price, 100)
+        out = negotiate(price, floor, max_price, i)
+        rounds = out["rounds"]
+        if out["outcome"] != "agreed" or len(rounds) == 4:
+            continue
+        early += 1
+        last = rounds[-1]
+        assert last["buyer_offer"] == last["seller_ask"] == out["agreed_price"], (price, floor, max_price, i, out)
+        if len(rounds) > 1:
+            previous = rounds[-2]
+            assert previous["buyer_offer"] < out["agreed_price"] <= previous["seller_ask"], (price, floor, max_price, i, out)
+            met_previous_ask += out["agreed_price"] == previous["seller_ask"]
+    assert early > 500 and 0 < met_previous_ask < early
+    # 報告の [合意 1] の組:買い手 ¥9,400 に、売り手は ¥9,400 で受ける(直す前は「¥8,800 のつもりでしたが、間を取って ¥9,100」)
+    out = negotiate(12000, 7000, 10300, 0)
+    assert out["agreed_price"] == 9400 and out["rounds"][-1] == {"round": 3, "buyer_offer": 9400, "seller_ask": 9400}

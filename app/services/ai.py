@@ -13,6 +13,7 @@ import unicodedata
 
 from app.config import settings
 from app.ml.predictor import category_label_ja, condition_label_ja
+from app.services import negotiation_rule
 
 log = logging.getLogger(__name__)
 _client = None
@@ -253,18 +254,21 @@ def _moved(rounds: list[dict]) -> list[tuple[bool, bool]]:
     return out
 
 
-STEP_WORD = "歩み寄"  # 金額を動かしていない側のせりふに、この言葉が入っていてはいけない(「もう少し歩み寄って」と言いながら同じ金額を出さない)
+STEP_WORD = "歩み寄"   # 金額を動かしていない側のせりふに、この言葉が入っていてはいけない(「もう少し歩み寄って」と言いながら同じ金額を出さない)
+LIMIT_WORD = "難しい"  # 売り手のせりふに、この言葉が入っていてはいけない(不成立で終わる最後の往復だけは別)。理由は _fallback_messages
 
 
-def _valid_messages(data: dict | None, rounds: list[dict]) -> list[dict] | None:
+def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | None) -> list[dict] | None:
     """Gemini の返事が頼んだ形か。往復の数が合い、どのせりふも短く、その往復の金額が入っていれば、せりふの一覧を返す。
     1 つでも合わなければ None(全体を定型文にする。金額は規則で決めたものなので、違う金額のせりふは出さない)。
-    前の往復と同じ金額を出した側のせりふに「歩み寄」が入っているときも None(動いていないのに歩み寄ったとは言わせない)。"""
+    前の往復と同じ金額を出した側のせりふに「歩み寄」が入っているときも None(動いていないのに歩み寄ったとは言わせない)。
+    売り手のせりふに「難しい」が入っているときも None(「これ以上は難しい」と言ったあとで、最後の往復で下げて合意することがあるため。
+    不成立で終わる最後の往復だけは、そのあとに続きが無いので通す)。"""
     got = (data or {}).get("rounds")
     if not isinstance(got, list) or len(got) != len(rounds):
         return None
     out = []
-    for r, m, (buyer_moved, seller_moved) in zip(rounds, got, _moved(rounds)):
+    for i, (r, m, (buyer_moved, seller_moved)) in enumerate(zip(rounds, got, _moved(rounds))):
         if not isinstance(m, dict):
             return None
         buyer, seller = m.get("buyer_message"), m.get("seller_message")
@@ -277,26 +281,37 @@ def _valid_messages(data: dict | None, rounds: list[dict]) -> list[dict] | None:
             return None
         if (not buyer_moved and STEP_WORD in buyer) or (not seller_moved and STEP_WORD in seller):
             return None
+        if LIMIT_WORD in seller and not (i == len(rounds) - 1 and agreed_price is None):
+            return None
         out.append({"buyer_message": buyer, "seller_message": seller})
     return out
 
 
 def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dict]:
     """Gemini が使えないときの定型のせりふ。同じ入力なら必ず同じ文になる。
-    せりふは 4 つに分ける:動いた(歩み寄る言い方)/動けない(「これ以上は難しいです」)/合意(受ける)/不成立(見送る)。
-    2026-12-08 までは、往復の番号だけで文を決めていたので、同じ金額をくり返しながら「もう少し歩み寄って」と言っていた。
-    動いた往復では、「ここまでなら出せる」「これより下げられない」のような、その金額が限度だと分かる言い方はしない。"""
+    せりふは 4 つに分ける:動いた(歩み寄る言い方)/動けない(同じ金額をもう一度お願いする)/合意(受ける)/不成立(見送る)。
+    2026-12-07 の夜までは、往復の番号だけで文を決めていたので、同じ金額をくり返しながら「もう少し歩み寄って」と言っていた。
+
+    売り手には、「これ以上のお値下げは難しいです」のような、その金額が限界だという言い方をさせない。
+    売り手の AI が同じ金額をくり返すときの金額は「自分から見せる下限」で、本当の最低価格ではない(最低価格そのものは見せない)。
+    最後の往復の金額は規則が決めるので、その下限より安い金額で合意することがある。限界だと言わせると、それが嘘になる
+    (はじめは言わせていて、合意の 5〜12% でそうなった。PMさんが記録を読んで見つけた)。
+    買い手が同じ金額をくり返すのは、本当の上限に着いたときだけなので、「これ以上は難しいです」と言ってよい(あとで上げることは無い)。
+    金額を動かした往復では、どちらにも、その金額が限度だと分かる言い方はさせない。"""
     out = []
     moved = _moved(rounds)
     for i, (r, (buyer_moved, seller_moved)) in enumerate(zip(rounds, moved)):
         first, last = i == 0, i == len(rounds) - 1
+        agreed = last and agreed_price is not None
         buyer_offer, seller_ask = f"¥{r['buyer_offer']:,}", f"¥{r['seller_ask']:,}"
         if first:
             buyer = f"はじめまして。{buyer_offer}でお譲りいただけないでしょうか。"
         elif not buyer_moved:  # 上限に達していて、上げられない(2 回続くときは、同じ文をくり返さない)
             buyer = (f"{buyer_offer}でお願いできればと思います。これ以上は難しいです。" if moved[i - 1][0]
                      else f"申し訳ありません。{buyer_offer}から、これ以上は難しいです。")
-        elif last and agreed_price is not None:
+        elif agreed and r["buyer_offer"] == rounds[i - 1]["seller_ask"]:  # 売り手が前の往復に出していた金額まで上げて、買う
+            buyer = f"それでは、{buyer_offer}でお願いします。"
+        elif agreed:
             buyer = f"{buyer_offer}でいかがでしょうか。ご検討をお願いします。"
         elif last:
             buyer = f"最後に、{buyer_offer}ではいかがでしょうか。"
@@ -305,12 +320,13 @@ def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dic
         else:
             buyer = f"もう少し上げて、{buyer_offer}ではいかがでしょうか。"
 
-        if last and agreed_price is not None:
-            if r["seller_ask"] != agreed_price:  # 買い手の提示のほうが高かった往復:2 つのあいだの金額で決まる
-                seller = f"{seller_ask}のつもりでしたが、間を取って¥{agreed_price:,}でお譲りします。"
-            elif first or not seller_moved or r["buyer_offer"] > r["seller_ask"]:  # 買い手が、売り手の出していた金額まで上げた
+        if agreed:
+            # 合意した往復は、買い手の提示と売り手の提示が同じ金額(規則がそう記録する):買い手が出した金額を、売り手がそのまま受ける。
+            # 売り手が出すはずだった金額は記録に無いので、せりふにも出てこない
+            if first or not seller_moved or r["round"] < negotiation_rule.ROUNDS:
+                # 買い手が売り手の出していた金額まで上げた、または、最後より前の往復で買い手の提示が売り手の出すはずの金額に届いた
                 seller = f"ありがとうございます。{seller_ask}でお譲りします。"
-            elif not moved[i - 1][1]:  # 前の往復で「これ以上は難しい」と言っていた売り手が、最後の往復で下げて受ける
+            elif not moved[i - 1][1]:  # 前の往復で同じ金額をくり返していた売り手が、最後の往復で下げて受ける
                 seller = f"わかりました。最後ですので、{seller_ask}でお譲りします。"
             else:
                 seller = f"わかりました。{seller_ask}でお譲りします。"
@@ -318,9 +334,9 @@ def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dic
             seller = f"残念ですが、{seller_ask}でも折り合いませんでしたので、今回は見送ります。"
         elif first:
             seller = f"ご提案ありがとうございます。{seller_ask}でいかがでしょうか。"
-        elif not seller_moved:  # 売り手の AI が自分から見せる下限に達していて、下げられない(2 回続くときは、同じ文をくり返さない)
-            seller = (f"{seller_ask}でお願いできればと思います。これ以上のお値下げは難しいです。" if moved[i - 1][1]
-                      else f"申し訳ありません。{seller_ask}から、これ以上のお値下げは難しいです。")
+        elif not seller_moved:  # 自分から見せる下限に着いていて、下げない。限界だとは言わない(2 回続くときは、同じ文をくり返さない)
+            seller = (f"{seller_ask}でお願いできればと思います。" if moved[i - 1][1]
+                      else f"引き続き、{seller_ask}でお願いできればと思います。")
         elif i == 1:
             seller = f"もう少し歩み寄って、{seller_ask}ではいかがでしょうか。"
         else:
@@ -346,10 +362,10 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
     for r, (buyer_moved, seller_moved) in zip(rounds, _moved(rounds)):
         first = r is rounds[0]
         buyer_note = "" if first else "(前の往復より上げた)" if buyer_moved else "(前の往復と同じ。動けない)"
-        seller_note = "" if first else "(前の往復より下げた)" if seller_moved else "(前の往復と同じ。動けない)"
+        seller_note = "" if first else "(前の往復より下げた)" if seller_moved else "(前の往復と同じ)"
         lines.append(f"{r['round']}往復目: 買い手の提示 {r['buyer_offer']}円{buyer_note} / 売り手の提示 {r['seller_ask']}円{seller_note}")
     ending = f"{len(rounds)}往復目に {agreed_price}円で合意" if agreed_price is not None else "合意できずに終了"
-    # 最後の往復で、買い手の提示と売り手の提示が同じ金額のとき(4 往復目の合意はいつもこの形:買い手が合意額を出し、売り手が受ける)
+    # 合意した往復は、買い手の提示と売り手の提示が同じ金額(規則がそう記録する):買い手が合意額を出し、売り手が受ける
     accepts = ("最後の往復は、買い手が出した金額を売り手がそのまま受ける流れにする(売り手は同じ金額を「提案」し直さず、その金額でお譲りすると答える)。"
                if agreed_price is not None and rounds[-1]["buyer_offer"] == rounds[-1]["seller_ask"] else "")
     declines = ("最後の往復の売り手のせりふは、「残念ですが、今回は見送ります」のように、交渉を終える言い方にする。"
@@ -362,12 +378,16 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
         f"条件:丁寧で短く、それぞれ{MESSAGE_CHARS}字以内。buyer_message にはその往復の買い手の提示額を、"
         "seller_message にはその往復の売り手の提示額を必ず入れる。最後の往復のせりふは結果に合わせる。" + accepts + declines +
         "「前の往復より上げた」「前の往復より下げた」と書かれた側は、金額を動かして歩み寄ったことが分かる言い方にする。"
-        "その側には「これが精一杯です」「これ以上は難しいです」のように、その金額が限界だと分かる言い方をさせない。"
-        "「前の往復と同じ。動けない」と書かれた側は、同じ金額をもう一度伝えて「これ以上は難しいです」のように言う。"
+        "「前の往復と同じ」と書かれた側は、同じ金額をもう一度お願いする言い方にする。"
         "その側には「歩み寄って」「もう少し」「さらに」のように、金額を動かしたような言い方をさせない。"
+        "売り手のせりふには、どの往復でも「これ以上は難しいです」「これが精一杯です」「これ以上は下げられません」のように、"
+        "その金額が限界だと分かる言い方をさせない(「難しい」という言葉を使わない)。"
+        "買い手のせりふは、「前の往復と同じ。動けない」と書かれた往復だけ「これ以上は難しいです」のように言ってよい。"
+        "金額を動かした往復の買い手には、その金額が限界だと分かる言い方をさせない。"
+        "「◯◯円のつもりでした」のように、相手に出していない金額を明かす言い方はさせない。"
         "上に書かれていない金額や、商品について与えられていないこと(状態・付属品・理由など)は書かない。\n"
         '出力は JSON: {"rounds": [{"round": 1, "buyer_message": "...", "seller_message": "..."}]}')
-    messages = _valid_messages(data, rounds)
+    messages = _valid_messages(data, rounds, agreed_price)
     if messages:
         return messages, "gemini"
     return _fallback_messages(rounds, agreed_price), "fallback"
