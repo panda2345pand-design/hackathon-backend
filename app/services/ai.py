@@ -204,12 +204,12 @@ def acceptance_level(amount: int, price: int, predicted_price: int | None) -> tu
     if predicted_price:
         if price > predicted_price * 1.15 and amount >= predicted_price * 0.9 and level != "high":
             level = "high" if level == "mid" else "mid"  # 出品価格が相場より高めで、希望額が相場に近い → 一段通りやすい
-            why += f"。出品価格はAIの目安(¥{predicted_price:,})より高めで、希望額は目安に近いので通りやすめです"
+            why += f"。出品価格は AI の目安(¥{predicted_price:,})より高めで、希望額は目安に近いので通りやすめです"
         elif amount < predicted_price * 0.7:
             level = "low"
-            why += f"。AIの目安(¥{predicted_price:,})の7割を下回っています"
+            why += f"。AI の目安(¥{predicted_price:,})の7割を下回っています"
         else:
-            why += f"。AIの目安は¥{predicted_price:,}です"
+            why += f"。AI の目安は¥{predicted_price:,}です"
     return level, why
 
 

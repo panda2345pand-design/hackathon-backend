@@ -154,6 +154,6 @@ def test_invariants_on_random_values():
 def test_rule_text():
     """決め方の説明:金額を入れない。成立の条件・幅を毎回変えること・Gemini はせりふだけ、を言う。"""
     text = rule_text()
-    assert "¥" not in text and not any(ch.isdigit() for ch in text.replace("2つ", "").replace("最大4往復", ""))
+    assert "¥" not in text and not any(ch.isdigit() for ch in text.replace("2 つ", "").replace("最大 4 往復", ""))
     assert "上限" in text and "最低価格" in text and "逆算" in text and "Gemini" in text
     assert text.count("。") == 2

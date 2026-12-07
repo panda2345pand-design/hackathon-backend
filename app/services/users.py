@@ -21,5 +21,5 @@ def register(db: Session, auth_uid: str, name: str) -> User:
 def require(db: Session, auth_uid: str) -> User:
     user = users_repo.get_by_auth_uid(db, auth_uid)
     if not user:
-        raise NotFound("ユーザー登録がまだです", "not_registered")
+        raise NotFound("ユーザー登録が完了していません", "not_registered")
     return user

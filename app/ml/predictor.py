@@ -33,14 +33,16 @@ DEFAULT_CATEGORIES = [
 ]
 # 画面表示用の日本語訳(データに含まれるものではなく、こちらで付けた訳)
 CONDITION_LABELS_JA = {
-    "New": "新品", "Like new": "未使用に近い", "Good": "良い", "Fair": "やや傷あり", "Poor": "悪い",
+    "New": "新品", "Like new": "未使用に近い", "Good": "目立った傷や汚れなし", "Fair": "やや傷や汚れあり", "Poor": "全体的に状態が悪い",
 }
+# 2026-11-16 に訳を変える前の呼び名。古い画面や保存済みの値から来ても読めるように残す
+_OLD_CONDITION_LABELS_JA = {"良い": "Good", "やや傷あり": "Fair", "悪い": "Poor"}
 CATEGORY_LABELS_JA = {
     "Women": "レディース", "Toys & Collectibles": "おもちゃ・コレクション", "Men": "メンズ", "Kids": "キッズ",
     "Electronics": "家電・ゲーム", "Home": "ホーム・インテリア", "Beauty": "コスメ・美容",
     "Vintage & collectibles": "ヴィンテージ・収集品", "Other": "その他", "Books": "本",
     "Sports & outdoors": "スポーツ・アウトドア", "Handmade": "ハンドメイド", "Arts & Crafts": "アート・クラフト",
-    "Garden & Outdoor": "ガーデン・屋外", "Office": "オフィス用品", "Pet Supplies": "ペット用品", "Tools": "工具",
+    "Garden & Outdoor": "ガーデン・屋外用品", "Office": "オフィス用品", "Pet Supplies": "ペット用品", "Tools": "工具",
 }
 
 _lock = threading.Lock()
@@ -155,7 +157,7 @@ def _match(value: str | None, known: list[str]) -> str | None:
 def _norm_condition(condition: str | None) -> str | None:
     c = _match(condition, CONDITIONS)
     if c is None:
-        ja = {v: k for k, v in CONDITION_LABELS_JA.items()}
+        ja = {v: k for k, v in CONDITION_LABELS_JA.items()} | _OLD_CONDITION_LABELS_JA
         c = ja.get((condition or "").strip())
     return c
 
