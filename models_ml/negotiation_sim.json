@@ -16,6 +16,11 @@
  "rule": {
   "rounds": 4,
   "start_percent": 70,
+  "buyer_start_share": [
+   0.7,
+   0.9
+  ],
+  "buyer_reach": 0.6,
   "unit": 100,
   "seller_last_step": [
    0.6,
@@ -25,7 +30,7 @@
    0.15,
    0.85
   ],
-  "fingerprint": "ffa8815f71ccb083"
+  "fingerprint": "ae729a977150bce5"
  },
  "variants": [
   {
@@ -107,12 +112,22 @@
     0.15,
     0.85
    ],
-   "label": "いまの規則(15〜85% の位置 + 一度出した金額を取り消さない)"
+   "label": "15〜85% の位置 + 一度出した金額を取り消さない(やりとりを直す前の規則)"
+  },
+  {
+   "key": "now",
+   "rule": "step",
+   "share": [
+    0.15,
+    0.85
+   ],
+   "label": "いまの規則(毎往復かならず歩み寄る)"
   }
  ],
  "before": "before",
  "middle": "b_15_85",
- "after": "final",
+ "previous": "final",
+ "after": "now",
  "selection": {
   "dropped_for_share": [
    "a_30_70",
@@ -124,6 +139,56 @@
   ],
   "chosen": "b_15_85"
  },
+ "reach": [
+  {
+   "reach": 0.5,
+   "seller_share_mean": {
+    "sample": 0.443,
+    "default_max": 0.504,
+    "wide": 0.52
+   }
+  },
+  {
+   "reach": 0.55,
+   "seller_share_mean": {
+    "sample": 0.442,
+    "default_max": 0.502,
+    "wide": 0.529
+   }
+  },
+  {
+   "reach": 0.6,
+   "seller_share_mean": {
+    "sample": 0.448,
+    "default_max": 0.502,
+    "wide": 0.545
+   }
+  },
+  {
+   "reach": 0.65,
+   "seller_share_mean": {
+    "sample": 0.452,
+    "default_max": 0.504,
+    "wide": 0.56
+   }
+  },
+  {
+   "reach": 0.75,
+   "seller_share_mean": {
+    "sample": 0.492,
+    "default_max": 0.523,
+    "wide": 0.609
+   }
+  },
+  {
+   "reach": 1.0,
+   "seller_share_mean": {
+    "sample": 0.644,
+    "default_max": 0.661,
+    "wide": 0.732
+   }
+  }
+ ],
  "conditions": [
   {
    "key": "sample",
@@ -137,6 +202,8 @@
     99
    ],
    "assumption": "最低価格は出品価格の 80〜92%(見本の 300 商品と同じ置き方)、買い手の上限は 75〜99% のどこか",
+   "user_label": "ふつうの出品",
+   "user_assumption": "売り手は出品価格の 8〜9 割まで下げてよく、買い手は出品価格の 75〜99% まで出せる場合",
    "results": {
     "before": {
      "runs": 10000,
@@ -151,11 +218,19 @@
      "seller_share_median": 0.8,
      "at_max_rate": 0.431,
      "at_floor_rate": 0.0,
+     "one_sided_rate": 0.271,
      "last_round_rate": 0.879,
      "mean_discount": 0.107,
+     "below_max_mean": 0.016,
+     "above_floor_mean": 0.051,
      "below_buyer_offer": 102,
      "above_seller_ask": 409,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.231,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.587,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.416,
      "floor_after_agreement": {
       "possible_median": 5,
       "likely_median": 4,
@@ -175,11 +250,19 @@
      "seller_share_median": 0.7,
      "at_max_rate": 0.265,
      "at_floor_rate": 0.051,
+     "one_sided_rate": 0.123,
      "last_round_rate": 0.879,
      "mean_discount": 0.11,
+     "below_max_mean": 0.019,
+     "above_floor_mean": 0.049,
      "below_buyer_offer": 158,
      "above_seller_ask": 409,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.231,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.587,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.416,
      "floor_after_agreement": {
       "possible_median": 6,
       "likely_median": 4,
@@ -199,11 +282,19 @@
      "seller_share_median": 0.4,
      "at_max_rate": 0.0,
      "at_floor_rate": 0.231,
+     "one_sided_rate": 0.014,
      "last_round_rate": 0.879,
      "mean_discount": 0.128,
+     "below_max_mean": 0.038,
+     "above_floor_mean": 0.027,
      "below_buyer_offer": 664,
      "above_seller_ask": 55,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.221,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.562,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.479,
      "floor_after_agreement": {
       "possible_median": 2,
       "likely_median": 2,
@@ -223,11 +314,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.111,
      "at_floor_rate": 0.113,
+     "one_sided_rate": 0.006,
      "last_round_rate": 0.879,
      "mean_discount": 0.123,
+     "below_max_mean": 0.033,
+     "above_floor_mean": 0.033,
      "below_buyer_offer": 540,
      "above_seller_ask": 55,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.223,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.566,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.46,
      "floor_after_agreement": {
       "possible_median": 4,
       "likely_median": 3,
@@ -247,11 +346,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.123,
      "at_floor_rate": 0.129,
+     "one_sided_rate": 0.042,
      "last_round_rate": 0.879,
      "mean_discount": 0.123,
+     "below_max_mean": 0.033,
+     "above_floor_mean": 0.033,
      "below_buyer_offer": 561,
      "above_seller_ask": 55,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.223,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.567,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.457,
      "floor_after_agreement": {
       "possible_median": 7,
       "likely_median": 4,
@@ -271,11 +378,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.137,
      "at_floor_rate": 0.143,
+     "one_sided_rate": 0.076,
      "last_round_rate": 0.879,
      "mean_discount": 0.123,
+     "below_max_mean": 0.033,
+     "above_floor_mean": 0.033,
      "below_buyer_offer": 582,
      "above_seller_ask": 55,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.224,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.568,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.454,
      "floor_after_agreement": {
       "possible_median": 9,
       "likely_median": 4,
@@ -295,11 +410,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.148,
      "at_floor_rate": 0.157,
+     "one_sided_rate": 0.108,
      "last_round_rate": 0.879,
      "mean_discount": 0.123,
+     "below_max_mean": 0.033,
+     "above_floor_mean": 0.033,
      "below_buyer_offer": 602,
      "above_seller_ask": 55,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.225,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.571,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.451,
      "floor_after_agreement": {
       "possible_median": 15,
       "likely_median": 5,
@@ -319,11 +442,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.177,
      "at_floor_rate": 0.195,
+     "one_sided_rate": 0.194,
      "last_round_rate": 0.879,
      "mean_discount": 0.123,
+     "below_max_mean": 0.033,
+     "above_floor_mean": 0.033,
      "below_buyer_offer": 631,
      "above_seller_ask": 55,
      "buyer_max_known_rate": 0.879,
+     "still_rate": 0.226,
+     "buyer_repeats_rate": 0.432,
+     "seller_repeats_rate": 0.575,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.443,
      "floor_after_agreement": {
       "possible_median": 36,
       "likely_median": 6,
@@ -343,19 +474,81 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.137,
      "at_floor_rate": 0.132,
+     "one_sided_rate": 0.062,
      "last_round_rate": 0.879,
      "mean_discount": 0.121,
+     "below_max_mean": 0.03,
+     "above_floor_mean": 0.036,
      "below_buyer_offer": 0,
      "above_seller_ask": 0,
      "buyer_max_known_rate": 0.0,
+     "still_rate": 0.245,
+     "buyer_repeats_rate": 0.527,
+     "seller_repeats_rate": 0.568,
+     "buyer_never_moves_rate": 0.002,
+     "lower_after_holding_rate": 0.454,
      "floor_after_agreement": {
       "possible_median": 13,
       "likely_median": 6,
       "guess_rate": 0.426
      }
+    },
+    "now": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.448,
+     "seller_share_median": 0.419,
+     "at_max_rate": 0.143,
+     "at_floor_rate": 0.134,
+     "one_sided_rate": 0.073,
+     "last_round_rate": 0.999,
+     "mean_discount": 0.126,
+     "below_max_mean": 0.036,
+     "above_floor_mean": 0.029,
+     "below_buyer_offer": 0,
+     "above_seller_ask": 0,
+     "buyer_max_known_rate": 0.0,
+     "still_rate": 0.057,
+     "buyer_repeats_rate": 0.0,
+     "seller_repeats_rate": 0.228,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.103,
+     "floor_after_agreement": {
+      "possible_median": 5,
+      "likely_median": 4,
+      "guess_rate": 0.439
+     }
     }
    },
    "probing": {
+    "before_any_negotiation": {
+     "possible_median": 40,
+     "likely_median": 36,
+     "guess_rate": 0.026
+    },
+    "after_1_no_deal": {
+     "possible_median": 4,
+     "likely_median": 3,
+     "guess_rate": 0.413
+    },
+    "after_5_no_deals": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.74
+    },
+    "after_1_no_deal_seed_known": {
+     "possible_median": 1,
+     "likely_median": 1,
+     "guess_rate": 0.758
+    }
+   },
+   "probing_previous": {
     "before_any_negotiation": {
      "possible_median": 40,
      "likely_median": 36,
@@ -376,7 +569,27 @@
      "likely_median": 1,
      "guess_rate": 0.917
     }
-   }
+   },
+   "lowball": [
+    {
+     "cut": 0.0,
+     "no_deal_rate": 0.0,
+     "gain_mean": 0.036,
+     "gain_when_agreed_mean": 0.036
+    },
+    {
+     "cut": 0.05,
+     "no_deal_rate": 0.426,
+     "gain_mean": 0.045,
+     "gain_when_agreed_mean": 0.078
+    },
+    {
+     "cut": 0.1,
+     "no_deal_rate": 0.755,
+     "gain_mean": 0.029,
+     "gain_when_agreed_mean": 0.118
+    }
+   ]
   },
   {
    "key": "default_max",
@@ -390,6 +603,8 @@
     90
    ],
    "assumption": "最低価格は出品価格の 80〜92%、買い手の上限はどの人も画面の初期値(出品価格の 90%)のまま",
+   "user_label": "上限は初期値",
+   "user_assumption": "売り手は出品価格の 8〜9 割まで下げてよく、買い手はみんな、上限を画面の初期値(出品価格の 9 割)のままにした場合",
    "results": {
     "before": {
      "runs": 10000,
@@ -404,11 +619,19 @@
      "seller_share_median": 1.0,
      "at_max_rate": 0.595,
      "at_floor_rate": 0.0,
+     "one_sided_rate": 0.455,
      "last_round_rate": 0.966,
      "mean_discount": 0.112,
+     "below_max_mean": 0.007,
+     "above_floor_mean": 0.042,
      "below_buyer_offer": 99,
      "above_seller_ask": 211,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.184,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.563,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.467,
      "floor_after_agreement": {
       "possible_median": 5,
       "likely_median": 4,
@@ -428,11 +651,19 @@
      "seller_share_median": 0.8,
      "at_max_rate": 0.361,
      "at_floor_rate": 0.077,
+     "one_sided_rate": 0.244,
      "last_round_rate": 0.966,
      "mean_discount": 0.116,
+     "below_max_mean": 0.011,
+     "above_floor_mean": 0.038,
      "below_buyer_offer": 207,
      "above_seller_ask": 211,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.184,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.563,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.467,
      "floor_after_agreement": {
       "possible_median": 5,
       "likely_median": 4,
@@ -452,11 +683,19 @@
      "seller_share_median": 0.4,
      "at_max_rate": 0.0,
      "at_floor_rate": 0.258,
+     "one_sided_rate": 0.003,
      "last_round_rate": 0.966,
      "mean_discount": 0.132,
+     "below_max_mean": 0.029,
+     "above_floor_mean": 0.019,
      "below_buyer_offer": 983,
      "above_seller_ask": 4,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.172,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.517,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.496,
      "floor_after_agreement": {
       "possible_median": 2,
       "likely_median": 2,
@@ -476,11 +715,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.13,
      "at_floor_rate": 0.128,
+     "one_sided_rate": 0.002,
      "last_round_rate": 0.966,
      "mean_discount": 0.127,
+     "below_max_mean": 0.023,
+     "above_floor_mean": 0.025,
      "below_buyer_offer": 823,
      "above_seller_ask": 4,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.174,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.524,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.49,
      "floor_after_agreement": {
       "possible_median": 4,
       "likely_median": 3,
@@ -500,11 +747,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.142,
      "at_floor_rate": 0.143,
+     "one_sided_rate": 0.04,
      "last_round_rate": 0.966,
      "mean_discount": 0.127,
+     "below_max_mean": 0.023,
+     "above_floor_mean": 0.025,
      "below_buyer_offer": 851,
      "above_seller_ask": 4,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.175,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.525,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.489,
      "floor_after_agreement": {
       "possible_median": 7,
       "likely_median": 4,
@@ -524,11 +779,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.156,
      "at_floor_rate": 0.159,
+     "one_sided_rate": 0.079,
      "last_round_rate": 0.966,
      "mean_discount": 0.127,
+     "below_max_mean": 0.023,
+     "above_floor_mean": 0.025,
      "below_buyer_offer": 884,
      "above_seller_ask": 4,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.175,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.527,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.487,
      "floor_after_agreement": {
       "possible_median": 9,
       "likely_median": 4,
@@ -548,11 +811,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.171,
      "at_floor_rate": 0.177,
+     "one_sided_rate": 0.124,
      "last_round_rate": 0.966,
      "mean_discount": 0.127,
+     "below_max_mean": 0.023,
+     "above_floor_mean": 0.025,
      "below_buyer_offer": 893,
      "above_seller_ask": 4,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.176,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.53,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.486,
      "floor_after_agreement": {
       "possible_median": 15,
       "likely_median": 5,
@@ -572,11 +843,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.212,
      "at_floor_rate": 0.221,
+     "one_sided_rate": 0.238,
      "last_round_rate": 0.966,
      "mean_discount": 0.127,
+     "below_max_mean": 0.023,
+     "above_floor_mean": 0.025,
      "below_buyer_offer": 939,
      "above_seller_ask": 4,
      "buyer_max_known_rate": 0.966,
+     "still_rate": 0.178,
+     "buyer_repeats_rate": 0.323,
+     "seller_repeats_rate": 0.538,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.482,
      "floor_after_agreement": {
       "possible_median": 36,
       "likely_median": 6,
@@ -596,19 +875,81 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.156,
      "at_floor_rate": 0.147,
+     "one_sided_rate": 0.063,
      "last_round_rate": 0.966,
      "mean_discount": 0.125,
+     "below_max_mean": 0.021,
+     "above_floor_mean": 0.027,
      "below_buyer_offer": 0,
      "above_seller_ask": 0,
      "buyer_max_known_rate": 0.0,
+     "still_rate": 0.208,
+     "buyer_repeats_rate": 0.476,
+     "seller_repeats_rate": 0.527,
+     "buyer_never_moves_rate": 0.002,
+     "lower_after_holding_rate": 0.487,
      "floor_after_agreement": {
       "possible_median": 9,
       "likely_median": 5,
       "guess_rate": 0.458
      }
+    },
+    "now": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.502,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.177,
+     "at_floor_rate": 0.136,
+     "one_sided_rate": 0.077,
+     "last_round_rate": 1.0,
+     "mean_discount": 0.127,
+     "below_max_mean": 0.023,
+     "above_floor_mean": 0.025,
+     "below_buyer_offer": 0,
+     "above_seller_ask": 0,
+     "buyer_max_known_rate": 0.0,
+     "still_rate": 0.043,
+     "buyer_repeats_rate": 0.0,
+     "seller_repeats_rate": 0.188,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.124,
+     "floor_after_agreement": {
+      "possible_median": 5,
+      "likely_median": 3,
+      "guess_rate": 0.477
+     }
     }
    },
    "probing": {
+    "before_any_negotiation": {
+     "possible_median": 40,
+     "likely_median": 36,
+     "guess_rate": 0.026
+    },
+    "after_1_no_deal": {
+     "possible_median": 4,
+     "likely_median": 3,
+     "guess_rate": 0.425
+    },
+    "after_5_no_deals": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.735
+    },
+    "after_1_no_deal_seed_known": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.75
+    }
+   },
+   "probing_previous": {
     "before_any_negotiation": {
      "possible_median": 40,
      "likely_median": 36,
@@ -629,7 +970,27 @@
      "likely_median": 1,
      "guess_rate": 0.921
     }
-   }
+   },
+   "lowball": [
+    {
+     "cut": 0.0,
+     "no_deal_rate": 0.0,
+     "gain_mean": 0.023,
+     "gain_when_agreed_mean": 0.023
+    },
+    {
+     "cut": 0.05,
+     "no_deal_rate": 0.521,
+     "gain_mean": 0.033,
+     "gain_when_agreed_mean": 0.07
+    },
+    {
+     "cut": 0.1,
+     "no_deal_rate": 0.903,
+     "gain_mean": 0.01,
+     "gain_when_agreed_mean": 0.107
+    }
+   ]
   },
   {
    "key": "wide",
@@ -643,6 +1004,8 @@
     100
    ],
    "assumption": "最低価格は出品価格の 60〜100%、買い手の上限は 50〜100% のどこか",
+   "user_label": "ばらばら",
+   "user_assumption": "売り手は出品価格の 6〜10 割まで下げてよく、買い手は出品価格の 5〜10 割まで出せる場合(人によって大きく違う)",
    "results": {
     "before": {
      "runs": 10000,
@@ -657,11 +1020,19 @@
      "seller_share_median": 0.778,
      "at_max_rate": 0.343,
      "at_floor_rate": 0.0,
+     "one_sided_rate": 0.247,
      "last_round_rate": 0.735,
      "mean_discount": 0.179,
+     "below_max_mean": 0.036,
+     "above_floor_mean": 0.126,
      "below_buyer_offer": 315,
      "above_seller_ask": 230,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.435,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.532,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.291,
      "floor_after_agreement": {
       "possible_median": 11,
       "likely_median": 8,
@@ -681,11 +1052,19 @@
      "seller_share_median": 0.688,
      "at_max_rate": 0.165,
      "at_floor_rate": 0.042,
+     "one_sided_rate": 0.091,
      "last_round_rate": 0.735,
      "mean_discount": 0.184,
+     "below_max_mean": 0.042,
+     "above_floor_mean": 0.119,
      "below_buyer_offer": 638,
      "above_seller_ask": 230,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.435,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.532,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.291,
      "floor_after_agreement": {
       "possible_median": 10,
       "likely_median": 7.5,
@@ -705,11 +1084,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.001,
      "at_floor_rate": 0.131,
+     "one_sided_rate": 0.006,
      "last_round_rate": 0.735,
      "mean_discount": 0.204,
+     "below_max_mean": 0.066,
+     "above_floor_mean": 0.091,
      "below_buyer_offer": 1348,
      "above_seller_ask": 68,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.431,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.521,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.321,
      "floor_after_agreement": {
       "possible_median": 2,
       "likely_median": 2,
@@ -729,11 +1116,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.065,
      "at_floor_rate": 0.065,
+     "one_sided_rate": 0.003,
      "last_round_rate": 0.735,
      "mean_discount": 0.2,
+     "below_max_mean": 0.061,
+     "above_floor_mean": 0.097,
      "below_buyer_offer": 1183,
      "above_seller_ask": 68,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.432,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.522,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.312,
      "floor_after_agreement": {
       "possible_median": 8,
       "likely_median": 6,
@@ -753,11 +1148,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.074,
      "at_floor_rate": 0.073,
+     "one_sided_rate": 0.023,
      "last_round_rate": 0.735,
      "mean_discount": 0.2,
+     "below_max_mean": 0.061,
+     "above_floor_mean": 0.097,
      "below_buyer_offer": 1156,
      "above_seller_ask": 68,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.432,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.523,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.31,
      "floor_after_agreement": {
       "possible_median": 14,
       "likely_median": 7,
@@ -777,11 +1180,19 @@
      "seller_share_median": 0.5,
      "at_max_rate": 0.082,
      "at_floor_rate": 0.08,
+     "one_sided_rate": 0.039,
      "last_round_rate": 0.735,
      "mean_discount": 0.2,
+     "below_max_mean": 0.061,
+     "above_floor_mean": 0.097,
      "below_buyer_offer": 1142,
      "above_seller_ask": 68,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.432,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.524,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.308,
      "floor_after_agreement": {
       "possible_median": 17,
       "likely_median": 9,
@@ -801,11 +1212,19 @@
      "seller_share_median": 0.533,
      "at_max_rate": 0.091,
      "at_floor_rate": 0.088,
+     "one_sided_rate": 0.059,
      "last_round_rate": 0.735,
      "mean_discount": 0.2,
+     "below_max_mean": 0.061,
+     "above_floor_mean": 0.097,
      "below_buyer_offer": 1139,
      "above_seller_ask": 68,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.432,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.524,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.306,
      "floor_after_agreement": {
       "possible_median": 24,
       "likely_median": 10,
@@ -825,11 +1244,19 @@
      "seller_share_median": 0.556,
      "at_max_rate": 0.117,
      "at_floor_rate": 0.124,
+     "one_sided_rate": 0.131,
      "last_round_rate": 0.735,
      "mean_discount": 0.2,
+     "below_max_mean": 0.061,
+     "above_floor_mean": 0.097,
      "below_buyer_offer": 1101,
      "above_seller_ask": 68,
      "buyer_max_known_rate": 0.736,
+     "still_rate": 0.433,
+     "buyer_repeats_rate": 0.692,
+     "seller_repeats_rate": 0.528,
+     "buyer_never_moves_rate": 0.441,
+     "lower_after_holding_rate": 0.3,
      "floor_after_agreement": {
       "possible_median": 43,
       "likely_median": 12,
@@ -849,19 +1276,81 @@
      "seller_share_median": 0.667,
      "at_max_rate": 0.131,
      "at_floor_rate": 0.051,
+     "one_sided_rate": 0.07,
      "last_round_rate": 0.735,
      "mean_discount": 0.188,
+     "below_max_mean": 0.047,
+     "above_floor_mean": 0.114,
      "below_buyer_offer": 0,
      "above_seller_ask": 0,
      "buyer_max_known_rate": 0.09,
+     "still_rate": 0.455,
+     "buyer_repeats_rate": 0.762,
+     "seller_repeats_rate": 0.524,
+     "buyer_never_moves_rate": 0.456,
+     "lower_after_holding_rate": 0.308,
      "floor_after_agreement": {
       "possible_median": 28,
       "likely_median": 15.5,
       "guess_rate": 0.274
      }
+    },
+    "now": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.545,
+     "seller_share_median": 0.538,
+     "at_max_rate": 0.126,
+     "at_floor_rate": 0.064,
+     "one_sided_rate": 0.072,
+     "last_round_rate": 0.885,
+     "mean_discount": 0.199,
+     "below_max_mean": 0.059,
+     "above_floor_mean": 0.099,
+     "below_buyer_offer": 0,
+     "above_seller_ask": 0,
+     "buyer_max_known_rate": 0.0,
+     "still_rate": 0.087,
+     "buyer_repeats_rate": 0.0,
+     "seller_repeats_rate": 0.268,
+     "buyer_never_moves_rate": 0.0,
+     "lower_after_holding_rate": 0.045,
+     "floor_after_agreement": {
+      "possible_median": 8,
+      "likely_median": 5,
+      "guess_rate": 0.321
+     }
     }
    },
    "probing": {
+    "before_any_negotiation": {
+     "possible_median": 65,
+     "likely_median": 59,
+     "guess_rate": 0.025
+    },
+    "after_1_no_deal": {
+     "possible_median": 5,
+     "likely_median": 4,
+     "guess_rate": 0.335
+    },
+    "after_5_no_deals": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.64
+    },
+    "after_1_no_deal_seed_known": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.73
+    }
+   },
+   "probing_previous": {
     "before_any_negotiation": {
      "possible_median": 65,
      "likely_median": 59,
@@ -882,7 +1371,27 @@
      "likely_median": 1,
      "guess_rate": 0.889
     }
-   }
+   },
+   "lowball": [
+    {
+     "cut": 0.0,
+     "no_deal_rate": 0.0,
+     "gain_mean": 0.059,
+     "gain_when_agreed_mean": 0.059
+    },
+    {
+     "cut": 0.05,
+     "no_deal_rate": 0.25,
+     "gain_mean": 0.082,
+     "gain_when_agreed_mean": 0.109
+    },
+    {
+     "cut": 0.1,
+     "no_deal_rate": 0.433,
+     "gain_mean": 0.086,
+     "gain_when_agreed_mean": 0.153
+    }
+   ]
   }
  ]
 }
