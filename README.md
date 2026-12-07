@@ -289,7 +289,7 @@ tests/             pytest
 - 数字の出どころは `models_ml/price_metrics.json`・`models_ml/cluster_info.json`。学習し直しは `python -m ml.train_price` / `python -m ml.train_cluster`(要 `pip install -r ml/requirements-train.txt` と `data/` のデータ)。
 
 ## テストと CI
-- `pytest` で 175 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、ウォームアップ)。
+- `pytest` で 178 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、ウォームアップ)。
 - テストは SQLite と `AUTH_MODE=dev` で、Gemini のキーが無い状態で動く(`tests/conftest.py`)。
 - GitHub Actions(`.github/workflows/ci.yml`)が、main への push とプルリクエストごとに `pytest` を実行する。結果はこのページの先頭のバッジ。
 
