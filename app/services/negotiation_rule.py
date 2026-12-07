@@ -7,8 +7,9 @@
 - 合意するかどうかは「買い手の上限(max_price)>= 売り手の最低価格(floor)」だけで決まる。歩み寄り方には左右されない
 - 上限が出品価格以上なら、1 往復目に出品価格で合意(出品価格より高くは買わせない)
 - どちらの AI も、限度に達していない限り、毎往復かならず歩み寄る(買い手は前の往復より高く、売り手は前の往復より安く。100 円単位)
-  - 買い手の限度 = 上限。出発点は上限より下(「出品価格の 70%」と「上限の 70〜90%(乱数)」の低いほう。上限まで 3 回上げられるだけの幅も残す)。
-    1〜3 往復目は出発点と上限のあいだの金額を低い順に出し、上限そのものを出すのは最後の往復で不成立になるときだけ
+  - 買い手の限度 = 上限より安い、いちばん高い 100 円単位(上限そのものは、買い手の AI が自分からは出さない)。
+    出発点は上限より下(「出品価格の 70%」と「上限の 70〜90%(乱数)」の低いほう。上限まで 3 回上げられるだけの幅も残す)。
+    1〜3 往復目は出発点と上限のあいだの金額を低い順に出す。不成立になるときの 4 往復目は、3 往復目より高く、限度以下の金額(どの段かは乱数)
   - 売り手の限度 = 売り手の AI が自分から見せる下限(出品価格から、最低価格との差の 60〜90% だけ下げた金額。乱数。最低価格そのものは見せない)。
     出品価格とその下限のあいだの金額を高い順に出し、4 往復目に下限まで下げる
   - 限度までの幅が 100 円単位で 3 回分に足りないとき(安い商品・最低価格が出品価格に近い商品)だけ、途中で限度に着いて、同じ金額をくり返す。
@@ -20,7 +21,8 @@
   乱数で決めた位置(幅の 15〜85%。上の端 = 買い手の上限と、売り手が 3 往復目に見せた提示の低いほう)。
   ただし、買い手が 3 往復目に出した提示より 100 円以上高くする(買い手の AI も最後の往復で歩み寄る。上の端は超えない)。
   記録では、買い手の AI がその金額を 4 往復目の提示として出し、売り手の AI が同じ金額で受ける
-  (買い手の上限そのものは、合意したときは記録に出さない)。上限が最低価格より低ければ不成立で、買い手の 4 往復目の提示は上限になる
+  (買い手の上限そのものは記録に出さない。出るのは、合意額がちょうど上限になったときの合意額としてだけ)。
+  上限が最低価格より低ければ不成立で、買い手の 4 往復目の提示は、上限より下の金額になる(下の「不成立でも上限を出さない理由」)
 - だから、どちらの AI も一度出した金額を取り消さない:合意額は「買い手がそれまでに出した額」以上・「売り手がそれまでに見せた額」以下
 
 毎往復歩み寄る形にした理由(2026-12-07 の夜):それまでは、歩み寄る割合(乱数)を掛けてから 100 円単位に丸めていたので、丸めた結果が前の往復と
@@ -31,6 +33,15 @@
 買い手の提示額で受ける形にした理由(2026-12-07 の夜):はじめは 2 つの中間で合意し、記録に売り手が出すはずだった金額を残していた。
 「¥9,400 出す」と言う買い手に売り手が ¥9,100 で売ることになり、記録とせりふで「¥8,800 のつもりだった」と、売り手がどこまで
 下げる気だったかを明かしていた(PMさんが記録を 1 本ずつ読んで見つけた)。
+
+不成立でも上限を出さない理由(2026-12-08):それまでは、不成立のとき、買い手の 4 往復目の提示が上限そのものだった。出品者は自分の商品の
+交渉の記録を全部見られるので、不成立になった買い手の上限が、そのまま出品者に見えていた(Codex のレビューで見つかった)。
+不成立かどうかは「上限 < 最低価格」だけで決まり、最後の提示がいくらでも結果は変わらない。だから上限を見せる理由が無い。
+「上限のすぐ下の 100 円単位」に決め打ちにもしない(規則は公開しているので、出品者は「最後の提示 + 100 円以内が上限」と分かってしまう)。
+売り手の AI が最低価格の手前(差の 60〜90%)で止まるのと同じ考え方で、買い手の AI も上限の手前の、乱数で決めた段で止まる。
+上限が 300 円以下(不成立になる交渉では 400 円以下)で、上げられる 100 円単位が足りない買い手も、上限の手前で止まって同じ金額をくり返す
+(それまでは途中で上限を出していた)。
+例外は上限が 1 円のときだけ(出せる金額が 1 円しか無い)。
 
 最後の往復を「あいだの位置」にした理由(2026-12-07):それまでは、届けば「上限と売り手の提示の中間」、届かなければ「上限そのもの」で
 合意していた。規則を 1 万回回して測ると、分け合える幅(上限 − 最低価格)の 8〜9 割を売り手が取り、合意の 3〜6 割が買い手の上限ちょうど
@@ -97,18 +108,28 @@ def seller_ladder(price: int, limit: int) -> list[int]:
     return [price] + _grid_between(limit - 1, price)[::-1]
 
 
-def buyer_ladder(price: int, max_price: int, start_share: float) -> list[int]:
+def buyer_ladder(price: int, max_price: int, start_share: float, raises: int = ROUNDS - 1) -> list[int]:
     """買い手の AI が出せる金額の「はしご」(安い順)。いちばん下は出発点、いちばん上は上限(max_price < price のときに使う)。
+    いちばん上の段(上限そのもの)は、段を数えるために置いてあるだけで、買い手の AI が提示として出すことはない(buyer_limit_of)。
     出発点 = 「出品価格の 70%」と「上限 × start_share(0.70〜0.90)」の低いほうを、100 円単位に切り捨てたもの。
-    上限のすぐ下から数えて 3 段目より上にはしない(上限に着く前に 3 回上げられるように)。上限が 300 円以下なら、いちばん下の段から始める。
+    上限のすぐ下から数えて raises 段目より上にはしない(上限に着く前に raises 回上げられるように)。足りなければ、いちばん下の段から始める。
+    raises は、合意できる交渉では 3(1〜3 往復目に上限の手前の段を出し、4 往復目は規則が決めた合意額)。不成立になる交渉では 4
+    (4 往復目も上限の手前の段を出すので、1 段多く要る。3 のままだと、3 往復目に限度に着いて、最後の往復で動けない買い手が出る)。
     2026-12-07 までは「出品価格の 70% と上限の低いほう」だったので、上限が出品価格の 70% 以下の買い手は 1 往復目から上限を出し、動けなかった。"""
     start = min(price * START_PERCENT // 100, int(max_price * start_share))
     below_max = (max_price - 1) // UNIT * UNIT  # 上限より安い、いちばん高い 100 円単位
     if below_max >= UNIT:
-        start = min(start // UNIT * UNIT if start >= UNIT else start, max(below_max - 2 * UNIT, UNIT))
+        start = min(start // UNIT * UNIT if start >= UNIT else start, max(below_max - (raises - 1) * UNIT, UNIT))
     start = max(1, start)  # 0 円の提示は出さない
     ladder = [start] + _grid_between(start, max_price)
     return ladder if ladder[-1] == max_price else ladder + [max_price]
+
+
+def buyer_limit_of(ladder: list[int]) -> int:
+    """買い手の AI が自分から出す、いちばん高い提示(買い手の「限度」)。はしごの上から 2 段目 = 上限より安い、いちばん高い 100 円単位
+    (上限が 100 円以下なら、出発点)。上限そのものは出さない:出品者は交渉の記録を全部見られるので、出せば上限が知られる。
+    はしごが 1 段しかないのは、上限が 1 円のときだけ(0 円の提示は出さないので、出せる金額が 1 円しか無い)。"""
+    return ladder[-2] if len(ladder) > 1 else ladder[0]
 
 
 def path_bands(steps: int, reach: int) -> list[range] | None:
@@ -137,14 +158,19 @@ def buyer_reach(steps: int) -> int:
 
 
 def _plan(price: int, floor: int, max_price: int, seed) -> tuple[list[int], list[int], random.Random]:
-    """各往復の提示の予定(買い手 4 つ・売り手 4 つ)と、そのあとの乱数。乱数を引く順番は変えない(seller_limit が同じ順で引く)。"""
+    """各往復の提示の予定(買い手 4 つ・売り手 4 つ)と、そのあとの乱数。乱数を引く順番は変えない(seller_limit・buyer_limit が同じ順で引く)。
+    買い手の予定は、限度(buyer_limit_of)で頭を打つ。だから 4 つ目は、いつも限度そのもの。段の選び方(はしごと帯)は 2026-12-07 の夜のまま
+    変えていないので、1〜3 往復目の提示は、上限が 300 円以下の買い手を除いて、前と同じ。"""
     rng = random.Random(seed)
     sells = seller_ladder(price, seller_limit_at(price, floor, rng.uniform(SELLER_LAST_STEP_MIN, SELLER_LAST_STEP_MAX)))
-    buys = buyer_ladder(price, max_price, rng.uniform(*BUYER_START_SHARE))
+    # 不成立になる交渉(上限 < 最低価格)では、買い手の出発点を、限度の手前で 4 回分の段が取れる所まで下げる(buyer_ladder の raises)。
+    # 出品者は上限を知らないので、出発点から「合意できる交渉かどうか」は読み取れない
+    buys = buyer_ladder(price, max_price, rng.uniform(*BUYER_START_SHARE), raises=ROUNDS - 1 if max_price >= floor else ROUNDS)
     seller_steps, buyer_steps = len(sells) - 1, len(buys) - 1
     seller_path = _path(rng, seller_steps, seller_steps - 1)
     buyer_path = _path(rng, buyer_steps, buyer_reach(buyer_steps))
-    return [buys[i] for i in buyer_path], [sells[i] for i in seller_path], rng
+    limit = buyer_limit_of(buys)
+    return [min(buys[i], limit) for i in buyer_path], [sells[i] for i in seller_path], rng
 
 
 def seller_limit(price: int, floor: int, seed) -> int:
@@ -152,6 +178,14 @@ def seller_limit(price: int, floor: int, seed) -> int:
     「限度に達していない側は毎往復動く」を確かめるために使う。本番では呼ばない(返り値にも入れない)。"""
     rng = random.Random(seed)
     return seller_limit_at(price, floor, rng.uniform(SELLER_LAST_STEP_MIN, SELLER_LAST_STEP_MAX))
+
+
+def buyer_limit(price: int, max_price: int, seed) -> int:
+    """その交渉で、買い手の AI が自分から出す、いちばん高い提示(買い手の「限度」。上限より下)。seller_limit と同じく、
+    テストとシミュレーションが使う。本番では呼ばない(返り値にも入れない)。"""
+    rng = random.Random(seed)
+    rng.uniform(SELLER_LAST_STEP_MIN, SELLER_LAST_STEP_MAX)  # _plan と同じ順で引く(1 つ目は、売り手の下限)
+    return buyer_limit_of(buyer_ladder(price, max_price, rng.uniform(*BUYER_START_SHARE)))
 
 
 def settle_price(floor: int, ceiling: int, share: float) -> int:
@@ -187,7 +221,15 @@ def negotiate(price: int, floor: int, max_price: int, seed) -> dict:
             return {"outcome": AGREED, "agreed_price": agreed, "rounds": rounds}
         rounds.append({"round": r, "buyer_offer": buyer_offer, "seller_ask": seller_ask})
 
-    if max_price < floor:  # 不成立。買い手の 4 往復目の提示は上限、売り手の 4 往復目の提示は「自分から見せる下限」
+    if max_price < floor:
+        # 不成立。売り手の 4 往復目の提示は「自分から見せる下限」。買い手の 4 往復目の提示は、3 往復目より高く、限度
+        # (上限より安い、いちばん高い 100 円単位)以下の 100 円単位から、乱数で 1 つ選ぶ。上限そのものは出さない。
+        # 2026-12-08 までは上限を出していたので、出品者は交渉の記録で、不成立になった買い手の上限を見られた。
+        # 不成立かどうかは「上限 < 最低価格」で決まっていて、ここでいくらを出しても結果は変わらない。
+        # 3 往復目がもう限度なら、同じ金額のまま(動けない。せりふも「これ以上は難しいです」になる。services/ai.py)
+        shown, limit = rounds[-2]["buyer_offer"], offers[-1]
+        higher = _grid_between(shown, limit + 1)
+        rounds[-1]["buyer_offer"] = rng.choice(higher) if higher else shown
         return {"outcome": NO_DEAL, "agreed_price": None, "rounds": rounds}
     # 最後の往復。買い手の上限は最低価格以上なので、必ず合意する。合意額は「最低価格と上限のあいだ」の乱数の位置で決める。
     # 2026-12-07 までは、ここで買い手の上限に寄った金額になっていた:
@@ -198,10 +240,11 @@ def negotiate(price: int, floor: int, max_price: int, seed) -> dict:
     ceiling = min(max_price, previous["seller_ask"])
     agreed = settle_price(floor, ceiling, rng.uniform(*SETTLE_SHARE))
     # 買い手の AI も、最後の往復で歩み寄る:3 往復目に出した提示より 100 円以上高くする(上の端までしか上げない。
-    # すでに上限を出している買い手は、上限のまま)。前の提示より安くしない = 一度出した金額は取り消さない、もこれで守られる。
+    # 上限が 1 円の買い手は、1 円のまま)。前の提示より安くしない = 一度出した金額は取り消さない、もこれで守られる。
     # 売り手の側(3 往復目に見せた提示より高くしない)は、上の端の決め方でもう守られている
     agreed = max(agreed, min(ceiling, previous["buyer_offer"] + UNIT))
-    # 記録では、買い手の AI が合意額を 4 往復目の提示として出し、売り手の AI がそれを受ける。買い手の上限は記録に出さない。
+    # 記録では、買い手の AI が合意額を 4 往復目の提示として出し、売り手の AI がそれを受ける。買い手の上限は記録に出さない
+    # (合意額がちょうど上限になったときは、合意額として出る。出品者には、それが上限だとは分からない)。
     # 上限のまま残すと、出品者は記録を見るだけで買い手の上限が分かり、「¥3,600 を出した買い手に ¥3,400 で売った」ようにも見える
     rounds[-1] = {"round": ROUNDS, "buyer_offer": agreed, "seller_ask": agreed}
     return {"outcome": AGREED, "agreed_price": agreed, "rounds": rounds}

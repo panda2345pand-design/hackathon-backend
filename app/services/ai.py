@@ -254,6 +254,14 @@ def _moved(rounds: list[dict]) -> list[tuple[bool, bool]]:
     return out
 
 
+def _buyer_goes_up_later(rounds: list[dict], i: int) -> bool:
+    """i 番目の往復のあとで、買い手の提示がそれより高くなるか。
+    買い手の AI は、上限そのものを自分からは出さず、その手前(上限より安い、いちばん高い 100 円単位)で止まる(negotiation_rule)。
+    そこで同じ金額をくり返したあと、最後の往復で規則がそれより高い合意額を決めることがある(上限が 300 円以下の買い手だけ)。
+    そのときは、くり返した往復で「これ以上は難しいです」と言わせない(言ったあとで上がると、嘘になる。売り手の「難しい」と同じ)。"""
+    return any(later["buyer_offer"] > rounds[i]["buyer_offer"] for later in rounds[i + 1:])
+
+
 STEP_WORD = "歩み寄"   # 金額を動かしていない側のせりふに、この言葉が入っていてはいけない(「もう少し歩み寄って」と言いながら同じ金額を出さない)
 LIMIT_WORD = "難しい"  # 売り手のせりふに、この言葉が入っていてはいけない(不成立で終わる最後の往復だけは別)。理由は _fallback_messages
 
@@ -263,7 +271,8 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
     1 つでも合わなければ None(全体を定型文にする。金額は規則で決めたものなので、違う金額のせりふは出さない)。
     前の往復と同じ金額を出した側のせりふに「歩み寄」が入っているときも None(動いていないのに歩み寄ったとは言わせない)。
     売り手のせりふに「難しい」が入っているときも None(「これ以上は難しい」と言ったあとで、最後の往復で下げて合意することがあるため。
-    不成立で終わる最後の往復だけは、そのあとに続きが無いので通す)。"""
+    不成立で終わる最後の往復だけは、そのあとに続きが無いので通す)。
+    同じ金額をくり返した買い手のせりふに「難しい」が入っていて、そのあとで買い手の金額が上がるときも None(_buyer_goes_up_later)。"""
     got = (data or {}).get("rounds")
     if not isinstance(got, list) or len(got) != len(rounds):
         return None
@@ -283,6 +292,8 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
             return None
         if LIMIT_WORD in seller and not (i == len(rounds) - 1 and agreed_price is None):
             return None
+        if not buyer_moved and LIMIT_WORD in buyer and _buyer_goes_up_later(rounds, i):
+            return None
         out.append({"buyer_message": buyer, "seller_message": seller})
     return out
 
@@ -296,7 +307,9 @@ def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dic
     売り手の AI が同じ金額をくり返すときの金額は「自分から見せる下限」で、本当の最低価格ではない(最低価格そのものは見せない)。
     最後の往復の金額は規則が決めるので、その下限より安い金額で合意することがある。限界だと言わせると、それが嘘になる
     (はじめは言わせていて、合意の 5〜12% でそうなった。PMさんが記録を読んで見つけた)。
-    買い手が同じ金額をくり返すのは、本当の上限に着いたときだけなので、「これ以上は難しいです」と言ってよい(あとで上げることは無い)。
+    買い手が同じ金額をくり返すのは、上限の手前(上限より安い、いちばん高い 100 円単位。上限そのものは出さない)に着いたとき。
+    そのあとで金額が上がらないなら「これ以上は難しいです」と言ってよい。上がるのは、上限が 300 円以下の買い手が、最後の往復で
+    規則の決めた金額で合意するときだけ。そのときは売り手と同じく、同じ金額をもう一度お願いするだけにする(_buyer_goes_up_later)。
     金額を動かした往復では、どちらにも、その金額が限度だと分かる言い方はさせない。"""
     out = []
     moved = _moved(rounds)
@@ -306,7 +319,10 @@ def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dic
         buyer_offer, seller_ask = f"¥{r['buyer_offer']:,}", f"¥{r['seller_ask']:,}"
         if first:
             buyer = f"はじめまして。{buyer_offer}でお譲りいただけないでしょうか。"
-        elif not buyer_moved:  # 上限に達していて、上げられない(2 回続くときは、同じ文をくり返さない)
+        elif not buyer_moved and _buyer_goes_up_later(rounds, i):  # 限度に着いているが、最後の往復で規則がもっと高い金額を決める
+            buyer = (f"{buyer_offer}でお願いできればと思います。" if moved[i - 1][0]
+                     else f"引き続き、{buyer_offer}でお願いできればと思います。")
+        elif not buyer_moved:  # 限度(上限の手前)に達していて、上げられない(2 回続くときは、同じ文をくり返さない)
             buyer = (f"{buyer_offer}でお願いできればと思います。これ以上は難しいです。" if moved[i - 1][0]
                      else f"申し訳ありません。{buyer_offer}から、これ以上は難しいです。")
         elif agreed and r["buyer_offer"] == rounds[i - 1]["seller_ask"]:  # 売り手が前の往復に出していた金額まで上げて、買う
@@ -359,9 +375,10 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
       「限度額」としては渡さない(渡していない言葉は、せりふに出てこない)。
     """
     lines = []
-    for r, (buyer_moved, seller_moved) in zip(rounds, _moved(rounds)):
+    for i, (r, (buyer_moved, seller_moved)) in enumerate(zip(rounds, _moved(rounds))):
         first = r is rounds[0]
-        buyer_note = "" if first else "(前の往復より上げた)" if buyer_moved else "(前の往復と同じ。動けない)"
+        buyer_note = ("" if first else "(前の往復より上げた)" if buyer_moved
+                      else "(前の往復と同じ)" if _buyer_goes_up_later(rounds, i) else "(前の往復と同じ。動けない)")
         seller_note = "" if first else "(前の往復より下げた)" if seller_moved else "(前の往復と同じ)"
         lines.append(f"{r['round']}往復目: 買い手の提示 {r['buyer_offer']}円{buyer_note} / 売り手の提示 {r['seller_ask']}円{seller_note}")
     ending = f"{len(rounds)}往復目に {agreed_price}円で合意" if agreed_price is not None else "合意できずに終了"

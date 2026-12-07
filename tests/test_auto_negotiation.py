@@ -124,7 +124,11 @@ def test_no_deal_then_retry_and_limit(client, users):
     item = _create(client, users)
     n = _negotiate(client, users["bob"], item["id"], 3000).json()
     assert n["outcome"] == "no_deal" and n["agreed_price"] is None and n["offer_id"] is None and len(n["rounds"]) == 4
-    assert n["rounds"][-1]["buyer_offer"] == 3000 and all(x["seller_ask"] > 4000 for x in n["rounds"])  # 最低価格そのものは出ない
+    assert all(x["seller_ask"] > 4000 for x in n["rounds"])  # 最低価格そのものは出ない
+    # 買い手の上限 ¥3,000 そのものも、どの往復の提示にも出ない(2026-12-08 までは 4 往復目の提示が上限だった。出品者は記録でこれを見られる)
+    assert all(x["buyer_offer"] < 3000 for x in n["rounds"]) and n["rounds"][2]["buyer_offer"] < n["rounds"][3]["buyer_offer"]
+    seen_by_seller = client.get(f"/items/{item['id']}/negotiations", headers=users["alice"]).json()
+    assert "3000" not in str(seen_by_seller) and "3,000" not in str(seen_by_seller)
     assert "4,000" not in str(n) and "4000" not in str(n["rounds"])
     assert client.get("/me/offers", headers=users["bob"]).json()["offers"] == []  # 不成立では offers を作らない
 
@@ -307,8 +311,10 @@ def test_fallback_messages_are_short_and_deterministic():
         for m, (buyer_moved, seller_moved) in zip(ai._fallback_messages(rounds, agreed), ai._moved(rounds)):
             text = m["buyer_message"] + m["seller_message"]
             assert not any(w in text for w in ("上限", "最低", "より下げ", "まで下げ", "までお下げ", "精一杯", "までしか", "まででしたら")), text
-            assert buyer_moved or "これ以上は難しい" in m["buyer_message"], m
             assert not buyer_moved or "難しい" not in m["buyer_message"], m
+    # 同じ金額をくり返した買い手は「これ以上は難しい」と言う。ただし、そのあとで金額が上がる交渉(2 つ目の組)では言わない
+    assert ["これ以上は難しい" in m["buyer_message"] for m in ai._fallback_messages(*cases[0])] == [False, True, True, True]
+    assert not any("難しい" in m["buyer_message"] for m in ai._fallback_messages(*cases[1]))
 
 
 def _lines(price, floor, max_price, seed):
@@ -321,10 +327,10 @@ def test_fallback_lines_follow_what_happened_in_each_round():
     2026-12-07 の夜までは往復の番号だけで文を決めていたので、同じ金額をくり返しながら「もう少し歩み寄って」と言っていた。"""
     # 両方が毎往復動いて、届かずに不成立(試し台の「不成立になる例」)
     result, messages = _lines(5000, 4200, 3900, 2)
-    assert [(r["buyer_offer"], r["seller_ask"]) for r in result["rounds"]] == [(3400, 5000), (3500, 4800), (3700, 4600), (3900, 4300)]
+    assert [(r["buyer_offer"], r["seller_ask"]) for r in result["rounds"]] == [(3400, 5000), (3500, 4800), (3700, 4600), (3800, 4300)]
     assert [m["buyer_message"] for m in messages] == [
         "はじめまして。¥3,400でお譲りいただけないでしょうか。", "では、¥3,500ではいかがでしょうか。",
-        "もう少し上げて、¥3,700ではいかがでしょうか。", "最後に、¥3,900ではいかがでしょうか。"]
+        "もう少し上げて、¥3,700ではいかがでしょうか。", "最後に、¥3,800ではいかがでしょうか。"]  # 上限 ¥3,900 そのものは出さない
     assert [m["seller_message"] for m in messages] == [
         "ご提案ありがとうございます。¥5,000でいかがでしょうか。", "もう少し歩み寄って、¥4,800ではいかがでしょうか。",
         "さらにお値下げして、¥4,600ではいかがでしょうか。", "残念ですが、¥4,300でも折り合いませんでしたので、今回は見送ります。"]
@@ -337,11 +343,17 @@ def test_fallback_lines_follow_what_happened_in_each_round():
         "¥1,500でお願いできればと思います。", "引き続き、¥1,500でお願いできればと思います。",
         "残念ですが、¥1,500でも折り合いませんでしたので、今回は見送ります。"]
 
-    # 買い手が上限に着いて動けない(上限 ¥200)
-    result, messages = _lines(3000, 2000, 200, 0)
+    # 買い手が限度(上限の手前)に着いて動けない(上限 ¥300。上限そのものは出さず、¥200 で止まる)
+    result, messages = _lines(3000, 2000, 300, 0)
     assert [r["buyer_offer"] for r in result["rounds"]] == [100, 200, 200, 200]
     assert [m["buyer_message"] for m in messages[2:]] == [
         "¥200でお願いできればと思います。これ以上は難しいです。", "申し訳ありません。¥200から、これ以上は難しいです。"]
+    # 同じ買い手が合意できるとき(最低 ¥250):¥200 をくり返したあと、最後の往復で規則が ¥300 を決める。
+    # あとで金額が上がるので、くり返す往復で「これ以上は難しい」と言わない(言えば嘘になる)
+    result, messages = _lines(400, 250, 300, 0)
+    assert [r["buyer_offer"] for r in result["rounds"]] == [100, 200, 200, 300] and result["agreed_price"] == 300
+    assert [m["buyer_message"] for m in messages[1:]] == [
+        "では、¥200ではいかがでしょうか。", "¥200でお願いできればと思います。", "それでは、¥300でお願いします。"]
 
     # 合意:最後の往復で売り手が下げて受ける/買い手が売り手の金額まで上げた/同じ金額をくり返していた売り手が最後に下げる/
     # 最後より前の往復で、買い手の提示が売り手の出すはずの金額に届いた(売り手は買い手の提示額で受ける)
@@ -361,6 +373,7 @@ def test_fallback_lines_follow_what_happened_in_each_round():
 
 def test_no_line_says_coming_closer_when_the_amount_did_not_move():
     """必ず守る性質:前の往復と同じ金額を出した側のせりふに「歩み寄」が入らない。動いた買い手は「これ以上は難しい」と言わない。
+    同じ金額をくり返した買い手も、そのあとで金額が上がる交渉(上限が 300 円以下で、最後の往復に合意)では言わない。
     乱数の 3,000 組(安い商品・低い上限をふくむ)の定型文で確かめる。"""
     import random
     rnd = random.Random(8)
@@ -375,7 +388,10 @@ def test_no_line_says_coming_closer_when_the_amount_did_not_move():
             if now["buyer_offer"] == before["buyer_offer"]:
                 stayed += 1
                 assert "歩み寄" not in m["buyer_message"] and "上げて" not in m["buyer_message"], (rounds, m)
-                assert "これ以上は難しい" in m["buyer_message"], (rounds, m)
+                # 「これ以上は難しい」と言うのは、そのあとで買い手の金額が上がらないときだけ
+                goes_up = rounds[-1]["buyer_offer"] > now["buyer_offer"]
+                assert ("これ以上は難しい" in m["buyer_message"]) == (not goes_up), (rounds, m)
+                assert goes_up or result["outcome"] == "no_deal" or now is rounds[-1], (rounds, m)
             else:
                 assert "難しい" not in m["buyer_message"], (rounds, m)
             if now["seller_ask"] == before["seller_ask"]:

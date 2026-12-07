@@ -40,11 +40,12 @@ def test_fixed_example():
         "outcome": "agreed", "agreed_price": 3400,
         "rounds": [{"round": 1, "buyer_offer": 2800, "seller_ask": 4000}, {"round": 2, "buyer_offer": 3000, "seller_ask": 3800},
                    {"round": 3, "buyer_offer": 3200, "seller_ask": 3700}, {"round": 4, "buyer_offer": 3400, "seller_ask": 3400}]}
-    # 出品 5,000 円・最低 4,200 円・上限 3,900 円(試し台の「不成立になる例」):両方が近づくが、届かずに不成立
+    # 出品 5,000 円・最低 4,200 円・上限 3,900 円(試し台の「不成立になる例」):両方が近づくが、届かずに不成立。
+    # 買い手の 4 往復目の提示は ¥3,800(上限 ¥3,900 そのものは出さない。2026-12-08 までは ¥3,900 だった)
     assert negotiate(price=5000, floor=4200, max_price=3900, seed=2) == {
         "outcome": "no_deal", "agreed_price": None,
         "rounds": [{"round": 1, "buyer_offer": 3400, "seller_ask": 5000}, {"round": 2, "buyer_offer": 3500, "seller_ask": 4800},
-                   {"round": 3, "buyer_offer": 3700, "seller_ask": 4600}, {"round": 4, "buyer_offer": 3900, "seller_ask": 4300}]}
+                   {"round": 3, "buyer_offer": 3700, "seller_ask": 4600}, {"round": 4, "buyer_offer": 3800, "seller_ask": 4300}]}
 
 
 def test_new_seed_is_unpredictable():
@@ -119,7 +120,7 @@ def test_buyer_also_comes_closer_in_the_last_round():
 
 def test_buyer_max_is_not_in_the_record_when_agreed_in_the_last_round():
     """4 往復目で合意するとき、記録の買い手の 4 往復目の提示は合意額(上限そのものではない)。売り手は同じ金額で受ける。
-    不成立のときだけ、買い手の 4 往復目の提示は上限になる。"""
+    不成立のときも、買い手の提示に上限は出ない(下の test_buyer_max_is_not_in_the_record_when_no_deal)。"""
     lower = 0
     for seed in range(500):
         out = negotiate(price=4000, floor=3200, max_price=3600, seed=seed)
@@ -131,8 +132,41 @@ def test_buyer_max_is_not_in_the_record_when_agreed_in_the_last_round():
         offers = [r["buyer_offer"] for r in out["rounds"]]
         assert offers == sorted(set(offers))  # 買い手の提示は、往復ごとに上がる(同じ額をくり返さない)
     assert lower > 300
+
+
+def test_buyer_max_is_not_in_the_record_when_no_deal():
+    """不成立のとき、記録のどの提示も買い手の上限と一致しない(上限が 100 円単位でも、端数があっても)。
+    2026-12-08 までは、買い手の 4 往復目の提示が上限そのものだった。出品者は自分の商品の交渉の記録を全部見られるので、
+    不成立になった買い手の上限がそのまま見えていた(Codex のレビューで見つかった)。
+    4 往復目の提示は、3 往復目より高く、「上限より安い、いちばん高い 100 円単位」以下。いつもその 100 円単位になるわけではない
+    (いつもそこなら、出品者は「最後の提示 + 100 円以内が上限」と分かってしまう)。"""
     no_deal = negotiate(price=4000, floor=3200, max_price=3000, seed=1)
-    assert no_deal["outcome"] == "no_deal" and no_deal["rounds"][3]["buyer_offer"] == 3000
+    assert no_deal["outcome"] == "no_deal" and no_deal["rounds"][2]["buyer_offer"] < no_deal["rounds"][3]["buyer_offer"] <= 2900
+    rnd = random.Random(1208)
+    seen = at_top = 0
+    for i in range(20000):
+        price = rnd.choice([1500, 3000, 4000, 6500, 12000, 30000])
+        floor = rnd.randrange(price // 2, price + 1, 100)
+        max_price = rnd.choice([rnd.randrange(price // 2, price, 100), rnd.randrange(price // 2, price)])  # 100 円単位と、端数あり
+        if max_price >= floor:
+            continue
+        out = negotiate(price, floor, max_price, i)
+        where = (price, floor, max_price, i, out)
+        seen += 1
+        offers = [r["buyer_offer"] for r in out["rounds"]]
+        top = (max_price - 1) // 100 * 100  # 上限より安い、いちばん高い 100 円単位
+        assert out["outcome"] == "no_deal" and len(offers) == 4, where
+        assert all(offer < max_price for offer in offers) and offers[3] <= top == negotiation_rule.buyer_limit(price, max_price, i), where
+        assert all(r["seller_ask"] != max_price for r in out["rounds"]), where  # 売り手の提示は、上限より高い最低価格の、さらに上
+        assert offers[2] < offers[3] or offers[2] == offers[3] == top, where   # 4 往復目も上げる。上げないのは、もう限度に着いているときだけ
+        at_top += offers[3] == top
+    assert seen > 5000 and 0.2 < at_top / seen < 0.8  # 最後の提示は「上限のすぐ下」に決まっていない
+    for seed in SEEDS:  # 上限が 300 円以下:上げられる 100 円単位が足りないので、上限の手前で止まる(それまでは 2 往復目から上限 ¥200 を出していた)
+        assert [r["buyer_offer"] for r in negotiate(price=3000, floor=2000, max_price=200, seed=seed)["rounds"]] == [100] * 4
+        offers = [r["buyer_offer"] for r in negotiate(price=3000, floor=2000, max_price=100, seed=seed)["rounds"]]
+        assert len(set(offers)) == 1 and 70 <= offers[0] < 90  # 上限 ¥100:出発点(上限の 70〜90%)のまま
+        # 上限 ¥1 だけは、出せる金額が 1 円しか無いので、上限が出る
+        assert [r["buyer_offer"] for r in negotiate(price=3000, floor=2000, max_price=1, seed=seed)["rounds"]] == [1] * 4
 
 
 def test_buyer_with_a_low_max_starts_below_it_and_keeps_moving():
@@ -149,7 +183,7 @@ def test_buyer_with_a_low_max_starts_below_it_and_keeps_moving():
     assert len(agreed) > 2 and len(starts) > 2  # 出発点も合意額も、交渉ごとに違う(出発点から上限を割り出せない)
     for seed in SEEDS:  # 不成立のときも同じ(試し台の「不成立になる例」。直す前の例は、買い手が 4 往復とも ¥3,500 だった)
         offers = [r["buyer_offer"] for r in negotiate(price=5000, floor=4000, max_price=3500, seed=seed)["rounds"]]
-        assert offers == sorted(set(offers)) and offers[-1] == 3500
+        assert offers == sorted(set(offers)) and offers[-1] < 3500  # 上限 ¥3,500 そのものは出さない
 
 
 def test_buyer_never_pays_more_than_the_seller_asked():
@@ -182,7 +216,7 @@ def test_no_deal_when_max_is_below_floor():
         out = negotiate(price=5000, floor=4500, max_price=4400, seed=seed)
         assert out["outcome"] == "no_deal" and out["agreed_price"] is None
         assert [r["round"] for r in out["rounds"]] == [1, 2, 3, 4]
-        assert out["rounds"][-1]["buyer_offer"] == 4400  # 買い手は最後に上限を出す
+        assert out["rounds"][-1]["buyer_offer"] <= 4300  # 買い手は、最後まで上限 ¥4,400 を出さない
         assert all(r["seller_ask"] > 4500 for r in out["rounds"])  # 売り手の提示に、最低価格そのものは出てこない
         assert all(r["buyer_offer"] < r["seller_ask"] for r in out["rounds"])
 
@@ -226,12 +260,14 @@ def test_tiny_prices():
 
 def _stays_put_only_at_its_limit(price, floor, max_price, seed, out):
     """限度に達していない側は、毎往復かならず動く(2026-12-07 の夜に足した性質)。
-    買い手の限度 = 上限。売り手の限度 = その交渉で売り手の AI が自分から見せる下限(seller_limit)。
+    買い手の限度 = 上限より安い、いちばん高い 100 円単位(buyer_limit)。2026-12-08 までは上限そのものだった。
+    上限を出すと、出品者に記録で見られる(不成立のとき、じっさいに見えていた)。だから買い手の AI は上限の手前で止まり、
+    「そこに着いたら動けない」と数える。売り手の限度 = その交渉で売り手の AI が自分から見せる下限(seller_limit)。
     売り手が同じ金額のままでよいのは、限度に着いているときと、買い手がその金額まで上げて合意したとき(売り手は受けるだけ)。"""
     rounds = out["rounds"]
-    limit = negotiation_rule.seller_limit(price, floor, seed)
+    limit, buyer_limit = negotiation_rule.seller_limit(price, floor, seed), negotiation_rule.buyer_limit(price, max_price, seed)
     for before, now in zip(rounds, rounds[1:]):
-        if now["buyer_offer"] <= before["buyer_offer"] and before["buyer_offer"] != max_price:
+        if now["buyer_offer"] <= before["buyer_offer"] and before["buyer_offer"] != buyer_limit:
             return False
         accepted = now is rounds[-1] and out["outcome"] == "agreed" and now["buyer_offer"] >= before["seller_ask"]
         if now["seller_ask"] >= before["seller_ask"] and before["seller_ask"] != limit and not accepted:
@@ -262,8 +298,8 @@ def test_narrow_room_reaches_the_limit_and_stays_there():
         out = negotiate(price=1500, floor=1400, max_price=1000, seed=seed)
         assert [r["seller_ask"] for r in out["rounds"]] == [1500] * 4 and negotiation_rule.seller_limit(1500, 1400, seed) == 1500
         assert [r["buyer_offer"] for r in out["rounds"]] == sorted({r["buyer_offer"] for r in out["rounds"]})  # 買い手は動く
-        # 買い手:上限 ¥200。¥100 → ¥200 と上げたら、あとは ¥200 のまま
-        out = negotiate(price=3000, floor=2000, max_price=200, seed=seed)
+        # 買い手:上限 ¥300。¥100 → ¥200 と上げたら、あとは ¥200 のまま(上限 ¥300 そのものは出さない)
+        out = negotiate(price=3000, floor=2000, max_price=300, seed=seed)
         assert [r["buyer_offer"] for r in out["rounds"]] == [100, 200, 200, 200]
         assert [r["seller_ask"] for r in out["rounds"]] == sorted({r["seller_ask"] for r in out["rounds"]}, reverse=True)  # 売り手は動く
 
@@ -298,13 +334,17 @@ def _check_invariants(price, floor, max_price, seed):
         # どちらの AI も、一度出した金額を取り消さない:合意額は、買い手がそれまでに出したどの提示よりも安くなく、
         # 売り手がそれまでに見せたどの提示よりも高くない
         assert all(r["buyer_offer"] <= out["agreed_price"] <= r["seller_ask"] for r in rounds[:-1]), where
-        # 合意したとき、買い手の上限は記録に出ない。出るのは、合意額が上限と同じときと、上限が 300 円以下の買い手
-        # (上げられる 100 円単位が 3 回分に足りず、途中で上限に着く)が 3 往復目までに合意したときだけ
-        if any(r["buyer_offer"] == max_price for r in rounds):
-            assert out["agreed_price"] == max_price or (len(rounds) < 4 and max_price <= 300), where
+        # 合意したとき、買い手の上限は記録に出ない。出るのは、合意額がちょうど上限になったとき(合意額として)だけ。
+        # 2026-12-08 までは、上限が 300 円以下の買い手(上げられる 100 円単位が 3 回分に足りない)も、途中で上限を出していた
+        assert all(r["buyer_offer"] != max_price for r in rounds[:-1]) or max_price == 1, where
+        if rounds[-1]["buyer_offer"] == max_price:
+            assert out["agreed_price"] == max_price, where
+        # 合意した往復より前の売り手の提示にも、最低価格そのものは出ない
+        assert all(r["seller_ask"] > floor or floor == price for r in rounds[:-1]), where
     else:
         assert out["agreed_price"] is None and len(rounds) == 4, where
-        assert rounds[-1]["buyer_offer"] == max_price, where
+        # 不成立のとき、買い手の提示に上限そのものは出ない(上限が 1 円のときだけは、出せる金額が 1 円しか無い)
+        assert all(r["buyer_offer"] < max_price for r in rounds) or max_price == 1, where
         # 不成立のとき、売り手の提示に最低価格そのものは出ない(最低価格 = 出品価格のときは、出品価格として公開済み)
         assert all(r["seller_ask"] > floor or floor == price for r in rounds), where
     if max_price < price:  # 限度に達していない側は、毎往復かならず動く
