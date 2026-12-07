@@ -104,7 +104,8 @@ sequenceDiagram
   Seller->>API: GET /items/商品ID/offers
   API-->>Seller: 届いた交渉の一覧
   Seller->>API: POST /offers/交渉ID/accept
-  API->>DB: accepted にして ほかの pending は rejected
+  API->>DB: UPDATE offers SET status=accepted WHERE status=pending(0 行なら 409)
+  API->>DB: ほかの pending は rejected
   Buyer->>API: POST /items/商品ID/purchase 本文なし
   API->>DB: 買い手の accepted の交渉を読む
   API->>DB: UPDATE items SET status=sold WHERE status=on_sale

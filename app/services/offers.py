@@ -42,7 +42,9 @@ def decide(db: Session, seller: User, offer_id: str, accept: bool) -> Offer:
         raise Conflict("この交渉にはもう返事をしています", "already_decided")
     if accept and offer.item.status == SOLD:
         raise Conflict("この商品は売り切れです", "sold")
-    offer.status = ACCEPTED if accept else REJECTED
+    # 状態を読んでから書くと、同時に2回押されたとき両方が通る。保留中のときだけ書く条件付き更新にして、負けた側は 409 にする
+    if not offers_repo.decide_if_pending(db, offer.id, ACCEPTED if accept else REJECTED):
+        raise Conflict("この交渉にはもう返事をしています", "already_decided")
     notifications_service.notify(db, offer.buyer_id, OFFER_ACCEPTED if accept else OFFER_REJECTED, offer.item, offer.amount)
     if accept:
         # 1つ承諾すると、同じ商品のほかの保留中の交渉は自動で断る。断られた買い手にも知らせる

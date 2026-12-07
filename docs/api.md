@@ -40,8 +40,8 @@
 | DELETE | /items/{id}/like | ✔ | | `{like_count, liked:false}` |
 | POST | /items/{id}/offers | ✔ | `{amount, message?}` | 201 Offer(自分の商品は 403、sold は 409) |
 | GET | /items/{id}/offers | ✔(出品者のみ) | | `{offers:[Offer]}` |
-| POST | /offers/{id}/accept | ✔(出品者のみ) | | Offer(accepted。同じ商品のほかの pending は rejected) |
-| POST | /offers/{id}/reject | ✔(出品者のみ) | | Offer |
+| POST | /offers/{id}/accept | ✔(出品者のみ) | | Offer(accepted。同じ商品のほかの pending は rejected。pending でなければ 409 `already_decided`) |
+| POST | /offers/{id}/reject | ✔(出品者のみ) | | Offer(pending でなければ 409 `already_decided`) |
 | GET | /me/items | ✔ | | `{items:[ItemSummary]}` |
 | GET | /me/orders | ✔ | | `{orders:[Order]}` |
 | GET | /me/offers | ✔ | | `{offers:[Offer]}`(自分が出した提案) |
