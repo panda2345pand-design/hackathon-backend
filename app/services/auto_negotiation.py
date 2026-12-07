@@ -9,6 +9,8 @@
 本人への返り値にしか入れない(app/schemas の to_detail / to_negotiation)。Gemini にも「限度額」としては渡さない。
 売り手の提示は最低価格まで下げず、歩み寄る幅は毎回変え、乱数の種はサーバーだけが作る(negotiation_rule)。提示の金額から最低価格を
 式で 1 つに決められないようにするため。それでも見当は付く(どこまで知られるかの数字は docs/negotiation_report.md)。
+やりとりの筋:どちらの AI も、限度に達していない限り毎往復かならず歩み寄る(negotiation_rule)。せりふは「動いた / 動けない / 合意 / 不成立」で
+分ける(ai.negotiation_messages)。動いていないのに「歩み寄って」と言うせりふは出さない。
 """
 import json
 

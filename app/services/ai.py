@@ -243,14 +243,28 @@ def _mentions(text: str, amount: int) -> bool:
     return f"{amount:,}" in plain or str(amount) in plain
 
 
+def _moved(rounds: list[dict]) -> list[tuple[bool, bool]]:
+    """各往復で、買い手・売り手が前の往復から金額を動かしたか。1 往復目は、どちらも「動いた」とする(くらべる往復が無い)。
+    動かなかった = 限度に達していて動けなかった(規則は、限度に達していない限り毎往復かならず動かす。negotiation_rule)。
+    せりふは、この「動いた / 動けない」と、最後の往復の「合意 / 不成立」で分ける。"""
+    out = [(True, True)]
+    for before, now in zip(rounds, rounds[1:]):
+        out.append((now["buyer_offer"] != before["buyer_offer"], now["seller_ask"] != before["seller_ask"]))
+    return out
+
+
+STEP_WORD = "歩み寄"  # 金額を動かしていない側のせりふに、この言葉が入っていてはいけない(「もう少し歩み寄って」と言いながら同じ金額を出さない)
+
+
 def _valid_messages(data: dict | None, rounds: list[dict]) -> list[dict] | None:
     """Gemini の返事が頼んだ形か。往復の数が合い、どのせりふも短く、その往復の金額が入っていれば、せりふの一覧を返す。
-    1 つでも合わなければ None(全体を定型文にする。金額は規則で決めたものなので、違う金額のせりふは出さない)。"""
+    1 つでも合わなければ None(全体を定型文にする。金額は規則で決めたものなので、違う金額のせりふは出さない)。
+    前の往復と同じ金額を出した側のせりふに「歩み寄」が入っているときも None(動いていないのに歩み寄ったとは言わせない)。"""
     got = (data or {}).get("rounds")
     if not isinstance(got, list) or len(got) != len(rounds):
         return None
     out = []
-    for r, m in zip(rounds, got):
+    for r, m, (buyer_moved, seller_moved) in zip(rounds, got, _moved(rounds)):
         if not isinstance(m, dict):
             return None
         buyer, seller = m.get("buyer_message"), m.get("seller_message")
@@ -261,34 +275,56 @@ def _valid_messages(data: dict | None, rounds: list[dict]) -> list[dict] | None:
             return None
         if not (_mentions(buyer, r["buyer_offer"]) and _mentions(seller, r["seller_ask"])):
             return None
+        if (not buyer_moved and STEP_WORD in buyer) or (not seller_moved and STEP_WORD in seller):
+            return None
         out.append({"buyer_message": buyer, "seller_message": seller})
     return out
 
 
 def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dict]:
     """Gemini が使えないときの定型のせりふ。同じ入力なら必ず同じ文になる。
-    「ここまでなら出せる」「これより下げられない」のような、限度額だと分かる言い方はしない。"""
+    せりふは 4 つに分ける:動いた(歩み寄る言い方)/動けない(「これ以上は難しいです」)/合意(受ける)/不成立(見送る)。
+    2026-12-08 までは、往復の番号だけで文を決めていたので、同じ金額をくり返しながら「もう少し歩み寄って」と言っていた。
+    動いた往復では、「ここまでなら出せる」「これより下げられない」のような、その金額が限度だと分かる言い方はしない。"""
     out = []
-    for r in rounds:
-        first, last = r["round"] == 1, r is rounds[-1]
+    moved = _moved(rounds)
+    for i, (r, (buyer_moved, seller_moved)) in enumerate(zip(rounds, moved)):
+        first, last = i == 0, i == len(rounds) - 1
         buyer_offer, seller_ask = f"¥{r['buyer_offer']:,}", f"¥{r['seller_ask']:,}"
         if first:
             buyer = f"はじめまして。{buyer_offer}でお譲りいただけないでしょうか。"
-        elif last:
+        elif not buyer_moved:  # 上限に達していて、上げられない(2 回続くときは、同じ文をくり返さない)
+            buyer = (f"{buyer_offer}でお願いできればと思います。これ以上は難しいです。" if moved[i - 1][0]
+                     else f"申し訳ありません。{buyer_offer}から、これ以上は難しいです。")
+        elif last and agreed_price is not None:
             buyer = f"{buyer_offer}でいかがでしょうか。ご検討をお願いします。"
-        else:
-            buyer = f"では、{buyer_offer}ではいかがでしょうか。"
-        if last and agreed_price is not None:
-            if r["seller_ask"] == agreed_price:
-                seller = f"ありがとうございます。{seller_ask}でお譲りします。"
-            else:
-                seller = f"{seller_ask}と考えていましたが、間を取って¥{agreed_price:,}で成立とさせてください。"
         elif last:
-            seller = f"{seller_ask}でいかがでしょうか。今回はこれ以上は難しいです。"
+            buyer = f"最後に、{buyer_offer}ではいかがでしょうか。"
+        elif i == 1:
+            buyer = f"では、{buyer_offer}ではいかがでしょうか。"
+        else:
+            buyer = f"もう少し上げて、{buyer_offer}ではいかがでしょうか。"
+
+        if last and agreed_price is not None:
+            if r["seller_ask"] != agreed_price:  # 買い手の提示のほうが高かった往復:2 つのあいだの金額で決まる
+                seller = f"{seller_ask}のつもりでしたが、間を取って¥{agreed_price:,}でお譲りします。"
+            elif first or not seller_moved or r["buyer_offer"] > r["seller_ask"]:  # 買い手が、売り手の出していた金額まで上げた
+                seller = f"ありがとうございます。{seller_ask}でお譲りします。"
+            elif not moved[i - 1][1]:  # 前の往復で「これ以上は難しい」と言っていた売り手が、最後の往復で下げて受ける
+                seller = f"わかりました。最後ですので、{seller_ask}でお譲りします。"
+            else:
+                seller = f"わかりました。{seller_ask}でお譲りします。"
+        elif last:
+            seller = f"残念ですが、{seller_ask}でも折り合いませんでしたので、今回は見送ります。"
         elif first:
             seller = f"ご提案ありがとうございます。{seller_ask}でいかがでしょうか。"
-        else:
+        elif not seller_moved:  # 売り手の AI が自分から見せる下限に達していて、下げられない(2 回続くときは、同じ文をくり返さない)
+            seller = (f"{seller_ask}でお願いできればと思います。これ以上のお値下げは難しいです。" if moved[i - 1][1]
+                      else f"申し訳ありません。{seller_ask}から、これ以上のお値下げは難しいです。")
+        elif i == 1:
             seller = f"もう少し歩み寄って、{seller_ask}ではいかがでしょうか。"
+        else:
+            seller = f"さらにお値下げして、{seller_ask}ではいかがでしょうか。"
         out.append({"buyer_message": buyer, "seller_message": seller})
     return out
 
@@ -303,22 +339,32 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
 
     - 金額と結果は規則(negotiation_rule)で決まっている。Gemini はそれを言葉にするだけ。
     - Gemini を呼ぶのは、会話全体で 1 回(往復ごとに呼ぶと 4 倍の時間と料金がかかり、前後のせりふもつながらない)。
-    - Gemini に渡すのは、商品名と各往復の金額だけ。売り手の最低価格・買い手の上限を「限度額」としては渡さない
-      (渡していない言葉は、せりふに出てこない)。
+    - Gemini に渡すのは、商品名と各往復の金額、それぞれの AI が前の往復から金額を動かしたかどうかだけ。売り手の最低価格・買い手の上限を
+      「限度額」としては渡さない(渡していない言葉は、せりふに出てこない)。
     """
-    lines = [f"{r['round']}往復目: 買い手の提示 {r['buyer_offer']}円 / 売り手の提示 {r['seller_ask']}円" for r in rounds]
+    lines = []
+    for r, (buyer_moved, seller_moved) in zip(rounds, _moved(rounds)):
+        first = r is rounds[0]
+        buyer_note = "" if first else "(前の往復より上げた)" if buyer_moved else "(前の往復と同じ。動けない)"
+        seller_note = "" if first else "(前の往復より下げた)" if seller_moved else "(前の往復と同じ。動けない)"
+        lines.append(f"{r['round']}往復目: 買い手の提示 {r['buyer_offer']}円{buyer_note} / 売り手の提示 {r['seller_ask']}円{seller_note}")
     ending = f"{len(rounds)}往復目に {agreed_price}円で合意" if agreed_price is not None else "合意できずに終了"
     # 最後の往復で、買い手の提示と売り手の提示が同じ金額のとき(4 往復目の合意はいつもこの形:買い手が合意額を出し、売り手が受ける)
     accepts = ("最後の往復は、買い手が出した金額を売り手がそのまま受ける流れにする(売り手は同じ金額を「提案」し直さず、その金額でお譲りすると答える)。"
                if agreed_price is not None and rounds[-1]["buyer_offer"] == rounds[-1]["seller_ask"] else "")
+    declines = ("最後の往復の売り手のせりふは、「残念ですが、今回は見送ります」のように、交渉を終える言い方にする。"
+                if agreed_price is None else "")
     data = _ask_json(
         "あなたは、フリマアプリで買い手のAIと売り手のAIが価格交渉をする会話の、せりふを書く係です。"
         "金額と結果はすでに決まっていて、変えてはいけません。\n"
         f"商品: {title}\n" + "\n".join(lines) + f"\n結果: {ending}\n"
         "各往復について、buyer_message(買い手のAIのせりふ)と seller_message(売り手のAIのせりふ)を日本語で書いてください。\n"
         f"条件:丁寧で短く、それぞれ{MESSAGE_CHARS}字以内。buyer_message にはその往復の買い手の提示額を、"
-        "seller_message にはその往復の売り手の提示額を必ず入れる。最後の往復のせりふは結果に合わせる。" + accepts +
-        "「これが精一杯です」「これ以上は下げられません」のように、その金額が限界だと分かる言い方はしない。"
+        "seller_message にはその往復の売り手の提示額を必ず入れる。最後の往復のせりふは結果に合わせる。" + accepts + declines +
+        "「前の往復より上げた」「前の往復より下げた」と書かれた側は、金額を動かして歩み寄ったことが分かる言い方にする。"
+        "その側には「これが精一杯です」「これ以上は難しいです」のように、その金額が限界だと分かる言い方をさせない。"
+        "「前の往復と同じ。動けない」と書かれた側は、同じ金額をもう一度伝えて「これ以上は難しいです」のように言う。"
+        "その側には「歩み寄って」「もう少し」「さらに」のように、金額を動かしたような言い方をさせない。"
         "上に書かれていない金額や、商品について与えられていないこと(状態・付属品・理由など)は書かない。\n"
         '出力は JSON: {"rounds": [{"round": 1, "buyer_message": "...", "seller_message": "..."}]}')
     messages = _valid_messages(data, rounds)
