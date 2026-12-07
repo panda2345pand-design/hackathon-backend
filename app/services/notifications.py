@@ -2,12 +2,15 @@
 
 作る関数(notify)は commit しない。呼び出し側の出来事(交渉を出した・購入した…)と同じトランザクションで保存する。
 なぜ:出来事だけ保存されてお知らせが無い、またはその逆、という食い違いを作らないため。
+
+WebSocket でつながっている画面への合図も、ここで予約する。送るのは呼び出し側が commit できた後(app/services/realtime.py)。
 """
 from sqlalchemy.orm import Session
 
 from app.models.entities import (AUTO_NEGOTIATION_AGREED, ITEM_SOLD, OFFER_ACCEPTED, OFFER_RECEIVED, OFFER_REJECTED,
                                  Item, Notification, User, new_notification)
 from app.repositories import notifications as notifications_repo
+from app.services import realtime
 
 TITLE_MAX_CHARS = 30  # お知らせに入れる商品名の長さ。長い商品名(最大 100 字)で文が読みにくくならないように切る
 
@@ -30,8 +33,15 @@ def message_for(type: str, title: str, amount: int) -> str:
 
 
 def notify(db: Session, user_id: str, type: str, item: Item, amount: int) -> Notification:
-    """お知らせを 1 件作る(commit は呼び出し側)。"""
-    return notifications_repo.add(db, new_notification(user_id, type, message_for(type, item.title, amount), item.id))
+    """お知らせを 1 件作る(commit は呼び出し側)。commit できたら、宛先の画面に WebSocket で合図を送る。"""
+    notification = notifications_repo.add(db, new_notification(user_id, type, message_for(type, item.title, amount), item.id))
+    realtime.publish_after_commit(db, user_id, realtime_message(type, item.id))
+    return notification
+
+
+def realtime_message(type: str, item_id: str | None) -> dict:
+    """WebSocket で送る合図。文や金額は入れない(画面が GET /me/notifications で読む)。"""
+    return {"type": "notification", "notification_type": type, "item_id": item_id}
 
 
 def list_for(db: Session, user: User, limit: int) -> tuple[list[Notification], int]:
