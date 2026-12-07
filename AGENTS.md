@@ -1,7 +1,7 @@
 # AGENTS.md — Nego(UTTC ハッカソン)backend
 
 どのエージェント(Claude Code / Codex / ほか)も、作業の前にこのファイルを読む。Claude Code は CLAUDE.md からここを読み込む。
-対になるリポジトリ:`../hackathon-frontend`(同じ規則の AGENTS.md がある)。
+対になるリポジトリ:`/Users/fugamizutani/uttc/hackathon-frontend`(同じ規則の AGENTS.md がある。Orca の worktree は `~/orca/workspaces/` 以下にできるので、相対パスで探さない)。
 
 ## 1. このアプリ
 
@@ -24,7 +24,7 @@
 
 ## 3. 全担当で同じ決まり
 
-1. **1タスク = 1 worktree**(Orca がタスクごとに作る)。main で直接作業しない。ブランチ名は `nego/<短い英語>`。
+1. **1タスク = 1 worktree**(Orca がタスクごとに作る。ブランチ名も Orca が付ける)。main で直接作業しない。終わったら指揮役が main にまとめる。
 2. **画面の確認は Orca 内蔵ブラウザ**で行う。使えないときは別のブラウザに逃げず、そう報告する。
 3. **実装とレビューを分ける**。実装は Claude Code、レビューは Codex(Orca のワーカー)。レビューの指摘は、直したか・直さない理由を最終報告に書く。
 4. **完了の条件**(全部通るまで「できた」と言わない):
