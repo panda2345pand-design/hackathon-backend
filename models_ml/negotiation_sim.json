@@ -853,7 +853,7 @@
      "mean_discount": 0.188,
      "below_buyer_offer": 0,
      "above_seller_ask": 0,
-     "buyer_max_known_rate": 0.07,
+     "buyer_max_known_rate": 0.09,
      "floor_after_agreement": {
       "possible_median": 28,
       "likely_median": 15.5,
