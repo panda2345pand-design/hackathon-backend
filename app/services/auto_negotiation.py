@@ -7,7 +7,8 @@
 
 相手の限度額を見せない:売り手の最低価格(items.min_price)と買い手の上限(negotiations.max_price)は、
 本人への返り値にしか入れない(app/schemas の to_detail / to_negotiation)。Gemini にも「限度額」としては渡さない。
-売り手の提示は最低価格まで下げず、歩み寄る幅は毎回変える(negotiation_rule)。提示の金額から最低価格を逆算できないようにするため。
+売り手の提示は最低価格まで下げず、歩み寄る幅は毎回変え、乱数の種はサーバーだけが作る(negotiation_rule)。提示の金額から最低価格を
+式で 1 つに決められないようにするため。それでも見当は付く(どこまで知られるかの数字は docs/negotiation_report.md)。
 """
 import json
 

@@ -1,0 +1,142 @@
+"""規則のシミュレーション(scripts/simulate_negotiation.py)と、同梱の成績表(models_ml/negotiation_sim.json)のテスト。"""
+import json
+import random
+import statistics
+
+from app.services import negotiation_report, negotiation_rule
+from scripts import simulate_negotiation as sim
+
+
+def _variant(key: str) -> dict:
+    return next(v for v in sim.VARIANTS if v["key"] == key)
+
+
+def test_before_rule_gives_the_numbers_first_reported():
+    """直す前の規則の写しが、偏りを見つけたときの数字(2026-12-07 の協議の記録 round1_fable.md 付録 A)をそのまま出す。
+    出品価格 6 種類・最低価格 60〜100%・上限 50〜100%(1 円きざみ)・10,000 回。"""
+    rnd = random.Random(20261207)
+    agreed = feasible = at_max = four = 0
+    share, discount = [], []
+    for i in range(10000):
+        price = rnd.choice([1500, 3000, 4000, 6500, 12000, 30000])
+        floor = int(price * rnd.uniform(0.60, 1.00))
+        max_price = int(price * rnd.uniform(0.50, 1.00))
+        out = sim.negotiate_before(price, floor, max_price, seed=i)
+        feasible += max_price >= floor
+        if out["outcome"] == "agreed":
+            agreed += 1
+            p = out["agreed_price"]
+            discount.append(1 - p / price)
+            four += len(out["rounds"]) == 4
+            if max_price > floor:
+                share.append((p - floor) / (max_price - floor))
+                at_max += p == max_price
+    assert (agreed, feasible, four) == (4072, 4072, 2780)
+    assert (round(statistics.mean(share), 2), round(statistics.median(share), 2)) == (0.78, 0.77)  # 売り手の取り分
+    assert round(at_max / len(share), 3) == 0.318  # 買い手の上限ちょうどの合意
+    assert round(statistics.mean(discount), 3) == 0.174
+
+
+def test_before_and_current_rules_differ_only_in_the_last_round():
+    rnd = random.Random(3)
+    for i in range(2000):
+        price = rnd.choice(sim.PRICES)
+        floor, max_price = rnd.randrange(100, price + 1, 100), rnd.randrange(100, price + 200, 100)
+        old, new = sim.negotiate_before(price, floor, max_price, i), negotiation_rule.negotiate(price, floor, max_price, i)
+        assert old["outcome"] == new["outcome"] and old["rounds"][:3] == new["rounds"][:3]
+        if len(old["rounds"]) < 4 or old["outcome"] == "no_deal":
+            assert old == new
+        else:  # 最後の往復で合意:どちらの規則でも、最低価格以上・上限以下
+            assert floor <= new["agreed_price"] <= max_price and floor <= old["agreed_price"] <= max_price
+
+
+def test_the_true_floor_is_always_among_the_candidates():
+    """買い手に残る最低価格の候補(式で数える)に、本当の最低価格が必ず入っている。入っていなければ、数え方が間違っている。"""
+    rnd = random.Random(11)
+    for i in range(600):
+        variant = rnd.choice(sim.VARIANTS)
+        price = rnd.choice(sim.PRICES[:4])
+        floor, max_price = rnd.randrange(100, price + 1, 100), rnd.randrange(100, price, 100)
+        out = sim.run_variant(variant, price, floor, max_price, i)
+        weights = sim.belief(variant, price, max_price, out)
+        assert floor in weights and weights[floor] > 0, (variant["key"], price, floor, max_price, out)
+        # 起こりやすさが 0 より大きい候補は、どれも「ありうる」候補(逆は、乱数がちょうど境目のときだけ起こる候補が落ちる)
+        assert set(weights) <= set(sim.floor_candidates(variant, price, max_price, out))
+        assert 1 <= sim.likely_count(weights) <= len(weights)
+
+
+def test_candidate_likelihood_matches_the_real_rule():
+    """候補ごとの「起こりやすさ」の式を、本物の規則を 2 万回回した頻度と突き合わせる(買い手の提示が毎回同じになる組を使う)。"""
+    runs = 20000
+    for key, price, floor, max_price in (("b_15_85", 3000, 1800, 2000), ("before", 3000, 1800, 2000), ("b_15_85", 3000, 2300, 2000)):
+        variant = _variant(key)
+        out = sim.run_variant(variant, price, floor, max_price, "a")
+        weights = sim.belief(variant, price, max_price, out)
+        counts = {f: sum(sim.run_variant(variant, price, f, max_price, i) == out for i in range(runs)) for f in weights}
+        for f, x in weights.items():  # 式の確率と頻度の差が、数え間違いでは説明できないほど大きくないこと(標準誤差の 4 倍 + 0.0002)
+            assert abs(x - counts[f] / runs) < 4 * (x / runs) ** 0.5 + 0.0002, (key, f, x, counts[f] / runs)
+        impossible = [f for f in range(100, price + 1, 100) if f not in weights]
+        assert not any(sim.run_variant(variant, price, f, max_price, i) == out for f in impossible for i in range(300))
+
+
+def test_seed_known_buyer_pins_the_floor():
+    """種を知っている買い手(2026-12-07 までの本番)は、不成立 1 回で最低価格をほぼ 1 通りに絞れる。種を知らなければ絞れない。"""
+    variant = _variant(sim.CHOSEN)
+    out = negotiation_rule.negotiate(30000, 24000, 100, "s")
+    assert sim.replay_candidates(variant, 30000, 100, out, "s") == [24000]
+    assert len(sim.floor_candidates(variant, 30000, 100, out)) > 5
+
+
+def test_bundled_numbers_are_current():
+    """同梱の成績表が、いまの規則で測り直した数字と同じ(規則を変えたら測り直すこと:python -m scripts.simulate_negotiation)。"""
+    bundled = json.loads(sim.JSON_PATH.read_text(encoding="utf-8"))
+    assert bundled["rule"]["settle_share"] == list(negotiation_rule.SETTLE_SHARE) and bundled["after"] == sim.CHOSEN
+    assert bundled["runs_per_condition"] >= 10000
+    assert [c["key"] for c in bundled["conditions"]] == [c["key"] for c in sim.CONDITIONS]
+    for i, condition in enumerate(sim.CONDITIONS):
+        cases = sim.scenarios(condition)
+        for key in (bundled["before"], bundled["after"]):
+            assert sim.measure(condition, _variant(key), cases) == bundled["conditions"][i]["results"][key], (condition["key"], key)
+        if i == 0:  # 探る買い手の数字は、時間がかかるので 1 条件だけ測り直す
+            assert sim.measure_probing(condition, cases) == bundled["conditions"][i]["probing"]
+    assert sim.REPORT_PATH.read_text(encoding="utf-8") == sim.report(bundled)  # 報告の文は、この JSON から作ったもの
+
+
+def test_bundled_numbers_keep_the_promises():
+    """成績表の中身:どの条件・どの案でも、合意できる組は全部合意し、最低価格割れ・上限超えは 0 件。直した後は取り分がほぼ半分。"""
+    bundled = json.loads(sim.JSON_PATH.read_text(encoding="utf-8"))
+    for condition in bundled["conditions"]:
+        for key, result in condition["results"].items():
+            assert result["agreed"] == result["feasible"] and result["efficiency"] == 1.0, (condition["key"], key)
+            assert result["below_floor"] == result["above_max"] == result["above_list"] == result["agreed_when_infeasible"] == 0
+        before, after = condition["results"][bundled["before"]], condition["results"][bundled["after"]]
+        assert before["seller_share_mean"] > 0.75 and 0.45 <= after["seller_share_mean"] <= 0.55
+        assert after["at_max_rate"] < before["at_max_rate"] / 2
+
+
+def test_ai_info_returns_the_report(client):
+    data = client.get("/ai/info").json()["negotiation"]
+    assert data["rule"] == negotiation_rule.rule_text()
+    report = data["simulation"]
+    assert report["available"] is True and report["runs_per_condition"] == 10000
+    assert report["settle_share"] == list(negotiation_rule.SETTLE_SHARE)
+    assert [c["key"] for c in report["conditions"]] == ["sample", "default_max", "wide"]
+    for c in report["conditions"]:
+        assert c["agreed"] == c["feasible"] and c["before"]["unsafe"] == c["after"]["unsafe"] == 0
+        assert c["before"]["seller_share_mean"] > c["after"]["seller_share_mean"] and c["assumption"]
+        assert set(c["after"]) == {"seller_share_mean", "at_max_rate", "at_floor_rate", "guess_rate", "likely_candidates", "unsafe"}
+
+
+def test_report_is_hidden_when_numbers_are_for_another_rule(monkeypatch, tmp_path):
+    """規則を変えたのに測り直していない・ファイルが無い → 古い数字を出さずに「無い」と返す。"""
+    negotiation_report.summary.cache_clear()
+    monkeypatch.setattr(negotiation_rule, "SETTLE_SHARE", (0.4, 0.6))
+    assert negotiation_report.summary() == {"available": False}
+    negotiation_report.summary.cache_clear()
+    monkeypatch.undo()
+    monkeypatch.setattr(negotiation_report, "PATH", tmp_path / "none.json")
+    assert negotiation_report.summary() == {"available": False}
+    negotiation_report.summary.cache_clear()
+    monkeypatch.undo()
+    assert negotiation_report.summary()["available"] is True
+    negotiation_report.summary.cache_clear()

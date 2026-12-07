@@ -1,0 +1,756 @@
+{
+ "what": "AI 同士の価格交渉の規則のシミュレーション(人の交渉のデータではない。最低価格と上限の置き方は仮定)",
+ "generated_by": "scripts/simulate_negotiation.py",
+ "runs_per_condition": 10000,
+ "secrecy_runs_per_condition": 2000,
+ "base_seed": 20261207,
+ "prices": [
+  1500,
+  3000,
+  4000,
+  6500,
+  12000,
+  30000
+ ],
+ "unit": 100,
+ "rule": {
+  "rounds": 4,
+  "start_percent": 70,
+  "seller_last_step": [
+   0.6,
+   0.9
+  ],
+  "settle_share": [
+   0.15,
+   0.85
+  ]
+ },
+ "variants": [
+  {
+   "key": "before",
+   "rule": "old",
+   "share": [
+    1.0,
+    1.0
+   ],
+   "label": "直す前(2026-12-07 までの規則)"
+  },
+  {
+   "key": "a_30_70",
+   "rule": "old",
+   "share": [
+    0.3,
+    0.7
+   ],
+   "label": "案A 届かなかったときだけ、30〜70% の位置"
+  },
+  {
+   "key": "b_50",
+   "rule": "new",
+   "share": [
+    0.5,
+    0.5
+   ],
+   "label": "案B 4 往復目はいつも真ん中"
+  },
+  {
+   "key": "b_30_70",
+   "rule": "new",
+   "share": [
+    0.3,
+    0.7
+   ],
+   "label": "案B 4 往復目は 30〜70% の位置"
+  },
+  {
+   "key": "b_20_80",
+   "rule": "new",
+   "share": [
+    0.2,
+    0.8
+   ],
+   "label": "案B 4 往復目は 20〜80% の位置"
+  },
+  {
+   "key": "b_15_85",
+   "rule": "new",
+   "share": [
+    0.15,
+    0.85
+   ],
+   "label": "案B 4 往復目は 15〜85% の位置"
+  },
+  {
+   "key": "b_10_90",
+   "rule": "new",
+   "share": [
+    0.1,
+    0.9
+   ],
+   "label": "案B 4 往復目は 10〜90% の位置"
+  },
+  {
+   "key": "b_0_100",
+   "rule": "new",
+   "share": [
+    0.0,
+    1.0
+   ],
+   "label": "案B 4 往復目は 0〜100% の位置"
+  }
+ ],
+ "before": "before",
+ "after": "b_15_85",
+ "selection": {
+  "dropped_for_share": [
+   "a_30_70",
+   "b_50"
+  ],
+  "dropped_for_secrecy": [
+   "b_30_70",
+   "b_20_80"
+  ],
+  "chosen": "b_15_85"
+ },
+ "conditions": [
+  {
+   "key": "sample",
+   "label": "見本に近い",
+   "floor_percent": [
+    80,
+    92
+   ],
+   "max_percent": [
+    75,
+    99
+   ],
+   "assumption": "最低価格は出品価格の 80〜92%(見本の 300 商品と同じ置き方)、買い手の上限は 75〜99% のどこか",
+   "results": {
+    "before": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.811,
+     "seller_share_median": 0.8,
+     "at_max_rate": 0.431,
+     "at_floor_rate": 0.0,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.107,
+     "under_earlier_offer_rate": 0.016,
+     "floor_after_agreement": {
+      "possible_median": 5,
+      "likely_median": 4,
+      "guess_rate": 0.366
+     }
+    },
+    "a_30_70": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.703,
+     "seller_share_median": 0.7,
+     "at_max_rate": 0.265,
+     "at_floor_rate": 0.051,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.11,
+     "under_earlier_offer_rate": 0.027,
+     "floor_after_agreement": {
+      "possible_median": 6,
+      "likely_median": 4,
+      "guess_rate": 0.407
+     }
+    },
+    "b_50": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.342,
+     "seller_share_median": 0.4,
+     "at_max_rate": 0.0,
+     "at_floor_rate": 0.231,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.128,
+     "under_earlier_offer_rate": 0.133,
+     "floor_after_agreement": {
+      "possible_median": 2,
+      "likely_median": 2,
+      "guess_rate": 0.624
+     }
+    },
+    "b_30_70": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.482,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.111,
+     "at_floor_rate": 0.113,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.123,
+     "under_earlier_offer_rate": 0.107,
+     "floor_after_agreement": {
+      "possible_median": 4,
+      "likely_median": 3,
+      "guess_rate": 0.497
+     }
+    },
+    "b_20_80": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.481,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.123,
+     "at_floor_rate": 0.129,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.123,
+     "under_earlier_offer_rate": 0.111,
+     "floor_after_agreement": {
+      "possible_median": 7,
+      "likely_median": 4,
+      "guess_rate": 0.473
+     }
+    },
+    "b_15_85": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.483,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.137,
+     "at_floor_rate": 0.143,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.123,
+     "under_earlier_offer_rate": 0.116,
+     "floor_after_agreement": {
+      "possible_median": 9,
+      "likely_median": 4,
+      "guess_rate": 0.452
+     }
+    },
+    "b_10_90": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.482,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.148,
+     "at_floor_rate": 0.157,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.123,
+     "under_earlier_offer_rate": 0.12,
+     "floor_after_agreement": {
+      "possible_median": 15,
+      "likely_median": 5,
+      "guess_rate": 0.452
+     }
+    },
+    "b_0_100": {
+     "runs": 10000,
+     "feasible": 5464,
+     "agreed": 5464,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.483,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.177,
+     "at_floor_rate": 0.195,
+     "last_round_rate": 0.879,
+     "mean_discount": 0.123,
+     "under_earlier_offer_rate": 0.126,
+     "floor_after_agreement": {
+      "possible_median": 36,
+      "likely_median": 6,
+      "guess_rate": 0.442
+     }
+    }
+   },
+   "probing": {
+    "before_any_negotiation": {
+     "possible_median": 40,
+     "likely_median": 36,
+     "guess_rate": 0.026
+    },
+    "after_1_no_deal": {
+     "possible_median": 4,
+     "likely_median": 3,
+     "guess_rate": 0.407
+    },
+    "after_5_no_deals": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.735
+    },
+    "after_1_no_deal_seed_known": {
+     "possible_median": 1,
+     "likely_median": 1,
+     "guess_rate": 0.917
+    }
+   }
+  },
+  {
+   "key": "default_max",
+   "label": "上限は画面の初期値",
+   "floor_percent": [
+    80,
+    92
+   ],
+   "max_percent": [
+    90,
+    90
+   ],
+   "assumption": "最低価格は出品価格の 80〜92%、買い手の上限はどの人も画面の初期値(出品価格の 90%)のまま",
+   "results": {
+    "before": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.892,
+     "seller_share_median": 1.0,
+     "at_max_rate": 0.595,
+     "at_floor_rate": 0.0,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.112,
+     "under_earlier_offer_rate": 0.011,
+     "floor_after_agreement": {
+      "possible_median": 5,
+      "likely_median": 4,
+      "guess_rate": 0.382
+     }
+    },
+    "a_30_70": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.736,
+     "seller_share_median": 0.8,
+     "at_max_rate": 0.361,
+     "at_floor_rate": 0.077,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.116,
+     "under_earlier_offer_rate": 0.023,
+     "floor_after_agreement": {
+      "possible_median": 5,
+      "likely_median": 4,
+      "guess_rate": 0.424
+     }
+    },
+    "b_50": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.333,
+     "seller_share_median": 0.4,
+     "at_max_rate": 0.0,
+     "at_floor_rate": 0.258,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.132,
+     "under_earlier_offer_rate": 0.114,
+     "floor_after_agreement": {
+      "possible_median": 2,
+      "likely_median": 2,
+      "guess_rate": 0.695
+     }
+    },
+    "b_30_70": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.496,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.13,
+     "at_floor_rate": 0.128,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.127,
+     "under_earlier_offer_rate": 0.096,
+     "floor_after_agreement": {
+      "possible_median": 4,
+      "likely_median": 3,
+      "guess_rate": 0.537
+     }
+    },
+    "b_20_80": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.495,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.142,
+     "at_floor_rate": 0.143,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.127,
+     "under_earlier_offer_rate": 0.099,
+     "floor_after_agreement": {
+      "possible_median": 7,
+      "likely_median": 4,
+      "guess_rate": 0.507
+     }
+    },
+    "b_15_85": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.495,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.156,
+     "at_floor_rate": 0.159,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.127,
+     "under_earlier_offer_rate": 0.103,
+     "floor_after_agreement": {
+      "possible_median": 9,
+      "likely_median": 4,
+      "guess_rate": 0.488
+     }
+    },
+    "b_10_90": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.495,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.171,
+     "at_floor_rate": 0.177,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.127,
+     "under_earlier_offer_rate": 0.104,
+     "floor_after_agreement": {
+      "possible_median": 15,
+      "likely_median": 5,
+      "guess_rate": 0.474
+     }
+    },
+    "b_0_100": {
+     "runs": 10000,
+     "feasible": 8814,
+     "agreed": 8814,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.496,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.212,
+     "at_floor_rate": 0.221,
+     "last_round_rate": 0.966,
+     "mean_discount": 0.127,
+     "under_earlier_offer_rate": 0.109,
+     "floor_after_agreement": {
+      "possible_median": 36,
+      "likely_median": 6,
+      "guess_rate": 0.458
+     }
+    }
+   },
+   "probing": {
+    "before_any_negotiation": {
+     "possible_median": 40,
+     "likely_median": 36,
+     "guess_rate": 0.026
+    },
+    "after_1_no_deal": {
+     "possible_median": 4,
+     "likely_median": 3,
+     "guess_rate": 0.411
+    },
+    "after_5_no_deals": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.726
+    },
+    "after_1_no_deal_seed_known": {
+     "possible_median": 1,
+     "likely_median": 1,
+     "guess_rate": 0.921
+    }
+   }
+  },
+  {
+   "key": "wide",
+   "label": "広め",
+   "floor_percent": [
+    60,
+    100
+   ],
+   "max_percent": [
+    50,
+    100
+   ],
+   "assumption": "最低価格は出品価格の 60〜100%、買い手の上限は 50〜100% のどこか",
+   "results": {
+    "before": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.794,
+     "seller_share_median": 0.778,
+     "at_max_rate": 0.343,
+     "at_floor_rate": 0.0,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.179,
+     "under_earlier_offer_rate": 0.07,
+     "floor_after_agreement": {
+      "possible_median": 11,
+      "likely_median": 8,
+      "guess_rate": 0.268
+     }
+    },
+    "a_30_70": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.684,
+     "seller_share_median": 0.688,
+     "at_max_rate": 0.165,
+     "at_floor_rate": 0.042,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.184,
+     "under_earlier_offer_rate": 0.18,
+     "floor_after_agreement": {
+      "possible_median": 10,
+      "likely_median": 7.5,
+      "guess_rate": 0.302
+     }
+    },
+    "b_50": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.44,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.001,
+     "at_floor_rate": 0.131,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.204,
+     "under_earlier_offer_rate": 0.422,
+     "floor_after_agreement": {
+      "possible_median": 2,
+      "likely_median": 2,
+      "guess_rate": 0.498
+     }
+    },
+    "b_30_70": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.526,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.065,
+     "at_floor_rate": 0.065,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.2,
+     "under_earlier_offer_rate": 0.365,
+     "floor_after_agreement": {
+      "possible_median": 8,
+      "likely_median": 6,
+      "guess_rate": 0.369
+     }
+    },
+    "b_20_80": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.526,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.074,
+     "at_floor_rate": 0.073,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.2,
+     "under_earlier_offer_rate": 0.356,
+     "floor_after_agreement": {
+      "possible_median": 14,
+      "likely_median": 7,
+      "guess_rate": 0.338
+     }
+    },
+    "b_15_85": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.527,
+     "seller_share_median": 0.5,
+     "at_max_rate": 0.082,
+     "at_floor_rate": 0.08,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.2,
+     "under_earlier_offer_rate": 0.351,
+     "floor_after_agreement": {
+      "possible_median": 17,
+      "likely_median": 9,
+      "guess_rate": 0.334
+     }
+    },
+    "b_10_90": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.528,
+     "seller_share_median": 0.533,
+     "at_max_rate": 0.091,
+     "at_floor_rate": 0.088,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.2,
+     "under_earlier_offer_rate": 0.35,
+     "floor_after_agreement": {
+      "possible_median": 24,
+      "likely_median": 10,
+      "guess_rate": 0.31
+     }
+    },
+    "b_0_100": {
+     "runs": 10000,
+     "feasible": 3992,
+     "agreed": 3992,
+     "efficiency": 1.0,
+     "agreed_when_infeasible": 0,
+     "below_floor": 0,
+     "above_max": 0,
+     "above_list": 0,
+     "seller_share_mean": 0.527,
+     "seller_share_median": 0.556,
+     "at_max_rate": 0.117,
+     "at_floor_rate": 0.124,
+     "last_round_rate": 0.735,
+     "mean_discount": 0.2,
+     "under_earlier_offer_rate": 0.338,
+     "floor_after_agreement": {
+      "possible_median": 43,
+      "likely_median": 12,
+      "guess_rate": 0.302
+     }
+    }
+   },
+   "probing": {
+    "before_any_negotiation": {
+     "possible_median": 65,
+     "likely_median": 59,
+     "guess_rate": 0.025
+    },
+    "after_1_no_deal": {
+     "possible_median": 5,
+     "likely_median": 4,
+     "guess_rate": 0.336
+    },
+    "after_5_no_deals": {
+     "possible_median": 2,
+     "likely_median": 2,
+     "guess_rate": 0.636
+    },
+    "after_1_no_deal_seed_known": {
+     "possible_median": 1,
+     "likely_median": 1,
+     "guess_rate": 0.889
+    }
+   }
+  }
+ ]
+}
