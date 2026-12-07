@@ -12,6 +12,7 @@ import time
 import unicodedata
 
 from app.config import settings
+from app.ml.predictor import category_label_ja, condition_label_ja
 
 log = logging.getLogger(__name__)
 _client = None
@@ -163,7 +164,7 @@ def describe(title: str, category: str, condition: str, brand: str | None, keywo
         '出力は JSON: {"description": "..."}')
     if data and isinstance(data.get("description"), str) and data["description"].strip():
         return {"description": data["description"].strip(), "source": "gemini"}
-    parts = [f"{brand}の" if brand else "", f"{title}です。", f"カテゴリは{category}、状態は「{condition}」です。"]
+    parts = [f"{brand}の" if brand else "", f"{title}です。", f"カテゴリは{category_label_ja(category)}、状態は「{condition_label_ja(condition)}」です。"]
     if keywords:
         parts.append(f"{keywords}。")
     parts.append("気になる点があれば購入前にご質問ください。")

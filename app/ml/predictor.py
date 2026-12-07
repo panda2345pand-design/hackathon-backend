@@ -45,6 +45,23 @@ CATEGORY_LABELS_JA = {
     "Garden & Outdoor": "ガーデン・屋外用品", "Office": "オフィス用品", "Pet Supplies": "ペット用品", "Tools": "工具",
 }
 
+def _label_ja(value: str | None, labels: dict[str, str]) -> str:
+    """英語のコードを日本語の名前にする(大文字・小文字の違いは無視)。知らない値は元のまま返す。
+    frontend の src/lib/labels.ts と同じ引き方。"""
+    v = (value or "").strip()
+    return next((ja for k, ja in labels.items() if k.lower() == v.lower()), v)
+
+
+def category_label_ja(category: str | None) -> str:
+    """カテゴリの日本語の名前("Toys & Collectibles" → "おもちゃ・コレクション")"""
+    return _label_ja(category, CATEGORY_LABELS_JA)
+
+
+def condition_label_ja(condition: str | None) -> str:
+    """状態の日本語の名前("Good" → "目立った傷や汚れなし")"""
+    return _label_ja(condition, CONDITION_LABELS_JA)
+
+
 _lock = threading.Lock()
 _cache: dict[str, dict[str, Any]] = {}
 

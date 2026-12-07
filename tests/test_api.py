@@ -121,6 +121,18 @@ def test_ai_describe_fallback(client, users):
     assert r.status_code == 200 and r.json()["source"] == "fallback" and "Nike" in r.json()["description"]
 
 
+def test_ai_describe_fallback_uses_japanese_labels(client, users):
+    """Gemini が使えないときの定型文に、カテゴリと状態の英語のコードを入れない(画面と同じ日本語の名前にする)"""
+    r = client.post("/ai/describe", json={"title": "ぬいぐるみ", "category": "Toys & Collectibles", "condition": "Good"},
+                    headers=users["bob"])
+    text = r.json()["description"]
+    assert "カテゴリはおもちゃ・コレクション、状態は「目立った傷や汚れなし」です。" in text
+    assert "Toys" not in text and "Good" not in text
+    # 知らない値は、そのまま入れる
+    r = client.post("/ai/describe", json={"title": "手作りの棚", "category": "家具", "condition": "Good"}, headers=users["bob"])
+    assert "カテゴリは家具、" in r.json()["description"]
+
+
 def test_ai_check(client, users):
     r = client.post("/ai/check", json={"title": "電子タバコ ニコチン入りリキッド", "description": "", "category": "Other"}, headers=users["bob"])
     assert r.json()["ok"] is False and r.json()["source"] == "rule"

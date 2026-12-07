@@ -146,3 +146,9 @@ def test_seed_items():
         assert {"title", "category", "brand", "condition", "price_jpy", "description"} <= set(i)
         assert i["category"] in predictor.DEFAULT_CATEGORIES and i["condition"] in predictor.CONDITIONS
         assert isinstance(i["price_jpy"], int) and i["price_jpy"] > 0
+
+
+def test_labels_ja():
+    assert predictor.category_label_ja("toys & collectibles") == "おもちゃ・コレクション"
+    assert predictor.condition_label_ja("Like new") == "未使用に近い"
+    assert predictor.category_label_ja("家具") == "家具"
