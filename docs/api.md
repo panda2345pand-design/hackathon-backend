@@ -54,7 +54,7 @@
 | POST | /ai/describe-image | ✔ | `{image_id}` | `{title, category, condition, brand, description, source}`(下の「写真」) |
 | POST | /ai/negotiation-preview | — | `{list_price, min_price, max_price}`(どれも 1〜9,999,999 の整数) | 規則の試し台の結果(下の「規則の試し台」)。min_price > list_price は 422 code=invalid_min_price |
 | POST | /ai/attention | — | `{title, category, condition, brand?, price}` | いつも `{available: false}`(下の「いいねされやすさ」) |
-| GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}}` |
+| GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}, negotiation: {rule, simulation}}`(`negotiation` は下の「AI 同士の交渉の成績表」) |
 | GET | /me/notifications | ✔ | query: limit(既定 20、1〜100) | `{unread_count, notifications:[Notification]}` 新しい順 |
 | POST | /me/notifications/read-all | ✔ | | `{unread_count: 0}` |
 | WebSocket | /ws | ✔(最初のメッセージ) | `{type:"auth", token}` | お知らせができた合図(下の「WebSocket」) |
@@ -77,17 +77,35 @@
 規則(r = 1..4):
 - **合意するかどうかは `max_price >= floor`(floor = item.min_price)だけで決まる。** 歩み寄り方には左右されない
 - `max_price >= price` のときは1往復目で定価で合意(`rounds` は 1 つ。buyer_offer = seller_ask = price。定価より高くは買わせない)
-- 歩み寄る幅は一定ではない。交渉ごとに、乱数で決める(種は「商品 id・買い手 id・その買い手の何回目か」。同じ種なら同じ結果)。
-  幅が一定だと、提示を 1 つ見るだけで相手の限度額を逆算できてしまうため
+- 歩み寄る幅は一定ではない。交渉ごとに、乱数で決める。幅が一定だと、提示を 1 つ見るだけで相手の限度額を逆算できてしまうため
+- 乱数の種は、交渉のたびにサーバーが作る予測できない値(128 ビット。`negotiation_rule.new_seed()`)。保存もしないし、返り値にも入れない。
+  2026-12-07 までは「商品 id・買い手 id・その買い手の何回目か」から作っていた。どれも買い手が知っている値なので、
+  買い手が手元で同じ乱数を作り、返ってきた提示額と合う最低価格を探せば、最低価格を言い当てられた(レビューで見つかり、直した。
+  テストは `test_buyer_cannot_replay_the_negotiation_to_find_the_floor`)
 - 買い手の出発点 `start` = min(max_price, price の 70%(1 円未満は切り捨て))
-- 買い手の提示 `buyer_offer[r]` = start + (max_price − start) × b_r(0 < b_1 < b_2 < b_3 < b_4 = 1)。1〜3 往復目は 100 円単位に切り捨て。**4 往復目は max_price そのもの**
+- 買い手の提示 `buyer_offer[r]` = start + (max_price − start) × b_r(0 < b_1 < b_2 < b_3 < b_4 = 1)。1〜3 往復目は 100 円単位に切り捨て。4 往復目は max_price(不成立のとき)か合意額(合意するとき。下の「4 往復目」)
 - 売り手の提示 `seller_ask[r]` = price − (price − floor) × s_r(0 < s_1 < s_2 < s_3 < s_4、s_4 は 0.60〜0.90)。100 円単位に切り上げ。
   **s が 1 にならないので、売り手の提示は最低価格まで下がらない**(floor = price のときだけ、提示は price のまま)
-- はじめて `buyer_offer[r] >= seller_ask[r]` になった往復で合意。合意額 = 2つの中間(100 円単位に切り捨て。売り手の提示は下回らない。そのうえで、floor 以上・max_price 以下・price 以下に収める)。`rounds` は合意した往復で終わる
-- 4 往復目でも届かないとき:`max_price >= floor` なら、売り手の AI が買い手の最後の提示を受け入れて **max_price で合意**
-  (その往復の `seller_ask` は合意額 = max_price になり、売り手のせりふは受け入れの文になる)。`max_price < floor` なら不成立
+- 1〜3 往復目:はじめて `buyer_offer[r] >= seller_ask[r]` になった往復で合意。合意額 = 2つの中間(100 円単位に切り捨て。売り手の提示は下回らない。そのうえで、floor 以上・max_price 以下・price 以下に収める)。
+  2・3 往復目の合意は、さらに「前の往復の `buyer_offer` 以上・前の往復の `seller_ask` 以下」に収める(下の「一度出した金額を取り消さない」)。`rounds` は合意した往復で終わる
+- 4 往復目(最後。2026-12-07 に変えた):`max_price >= floor` なら必ず合意する。合意額は **floor と「上の端」のあいだの、乱数で決めた位置**。
+  - 上の端 `ceiling` = min(max_price, seller_ask[3])(買い手の上限と、売り手が 3 往復目に見せた提示の低いほう。売り手が一度見せた金額より高くは売らない)
+  - 位置 t は 0.15〜0.85 の一様な乱数(`negotiation_rule.SETTLE_SHARE`)。位置で決めた金額 = ceiling −「(ceiling − floor) × (1 − t) を 100 円単位に四捨五入した下げ幅」。
+    下げ幅は (ceiling − floor) を 100 円単位に切り捨てた額まで。だから必ず floor 以上・ceiling 以下で、ceiling から 100 円きざみの金額になる
+  - 位置で決めた金額が `buyer_offer[3]`(買い手が 3 往復目に出した提示)より安ければ、合意額は `buyer_offer[3]` にする。そうでなければ、位置で決めた金額が合意額
+  - **記録(`rounds`)の 4 往復目は `buyer_offer` = `seller_ask` = 合意額**(買い手の AI が合意額を提示し、売り手の AI が同じ金額で受ける)。
+    合意したとき、買い手の上限 `max_price` は記録に出ない(2026-12-07 の途中までは、4 往復目の `buyer_offer` が max_price そのものだった)
+  - `max_price < floor` なら不成立
+- **一度出した金額を取り消さない**(必ず守る性質。テストは `tests/test_negotiation_rule.py` の `_check_invariants`):合意額は、それまでに買い手が出したどの提示よりも安くなく、
+  それまでに売り手が見せたどの提示よりも高くない
 - 不成立の `rounds` は 4 つ。最後の `buyer_offer` は max_price、`seller_ask` はどれも最低価格より高い
 - 金額は 100 円単位とは限らない(出発点・max_price・price そのものが出る往復がある)
+
+4 往復目を変えた理由:2026-12-07 までは、4 往復目に提示が届けば「2つの中間」、届かなければ「max_price そのもの」で合意していた。
+規則を 1 万回ずつ回して測ると、分け合える幅(max_price − floor)の 79〜89% を売り手が取り、合意の 34〜60% が買い手の上限ちょうどだった
+(売り手は最低価格まで下げて見せず、買い手は最後に上限を出すため)。いまの規則では 52〜64%・13〜16%。
+「一度出した金額を取り消さない」を足す前は 48〜53%・8〜16% だったが、合意の 10〜30% が「買い手が前の往復に出した額より安い」などの金額で決まっていた。
+足したので、買い手の上限が低い組(はじめから上限を出す買い手)では、合意額がまた上限に寄る。数字と決め方は [negotiation_report.md](negotiation_report.md)。
 
 ### `POST /items/{id}/auto-negotiate`(認証必須・買い手)
 入力 `{"max_price": int}`(1 以上 9,999,999 以下。範囲の外は標準の 422)
@@ -129,11 +147,57 @@
 
 ### 相手の限度額について(正直な注意)
 - 限度額そのものは表示しない:`min_price` は出品者本人にしか返さない。`max_price` は買い手本人にしか返さない。売り手の提示(`seller_ask`)は最低価格まで下がらず、
-  歩み寄る幅は毎回違うので、提示から最低価格を逆算できない。Gemini にも「最低価格」「上限」としては渡さない。
-- それでも分かること:
-  - 買い手は、上限を変えてやり直すことで、最低価格の範囲を狭められる(成立したら「最低価格は上限以下」、不成立なら「上限より高い」と分かる)。だから 1 商品につき 1 人 5 回までにしている。
-  - 買い手の上限ちょうどで合意したとき、買い手は「最低価格は自分の上限以下だった」と分かる。
-  - 買い手の最後の提示(4 往復目の `buyer_offer`)は上限そのもの。出品者は記録の一覧でこれを見られる(不成立のときも)。
+  歩み寄る幅は毎回違うので、提示から最低価格を式で 1 つに決めることはできない。乱数の種はサーバーだけが作り、どこにも返さない。Gemini にも「最低価格」「上限」としては渡さない。
+- **それでも、提示額と合意額から最低価格の見当は付く。** 「まったく分からない」ではない。規則のシミュレーションで数えた数字
+  (最低価格も上限も 100 円きざみ、買い手は規則を知っているが乱数の種は知らない、という置き方。条件は 3 つ。詳しくは [negotiation_report.md](negotiation_report.md)):
+  - **不成立 1 回**(わざと低い上限を入れてもよい):売り手は「出品価格と最低価格の差」の 60〜90% まで下げて見せるので、最後の提示から範囲を計算できる。
+    有力な候補は 3〜4 通りまで絞られ、いちばん有力な 1 つを言えば 34〜41% で当たる(交渉する前は 36〜59 通り・約 3%)。
+  - **不成立を 5 回**(1 商品につき 1 人 5 回まで)くり返して重ねると、有力な候補は 2 通り、当たる割合は 64〜74%。ここは直していない。
+  - **合意 1 回**:4 往復目の合意額は最低価格と上限のあいだに来るので、合意額そのものが手がかりになる。有力な候補は 5〜15.5 通り(中央値)、当たる割合は 27〜46%
+    (4 往復目を変える前は 27〜38%)。合意した買い手は、その商品ではもう交渉し直せない(`already_agreed`)。
+  - (直す前の参考)乱数の種を買い手が作れた 2026-12-07 までは、不成立 1 回で 89〜92% 当たった。
+- **買い手の上限が、出品者に分かるとき**(出品者は、自分の商品の交渉の記録を全部見られる):
+  - **合意したときは、上限は記録に出ない。** 4 往復目で合意するとき、買い手の 4 往復目の提示は合意額になる。
+    2026-12-07 の途中までは上限そのものだったので、合意の 74〜97% で出品者に上限が分かった(シミュレーションの数字。いまは 0〜7%)。
+  - **不成立のときは、買い手の最後の提示(4 往復目の `buyer_offer`)が上限になる。** 出品者は記録でこれを見られる。
+  - 上限が出品価格の 70% より低い買い手は、1 往復目から上限を出す(出発点が「出品価格の 70% と上限の低いほう」のため)。
+    出品者は、1 往復目の提示が出品価格の 70% より低ければ、それが上限だと分かる(合意しても、不成立でも)。上の「0〜7%」は、この分。
+- ほかに分かること:
+  - 買い手は、上限を変えてやり直すことで、最低価格の範囲を狭められる(成立したら「最低価格は合意額以下」、不成立なら「上限より高い」と分かる)。だから 1 商品につき 1 人 5 回までにしている。
+
+### AI 同士の交渉の成績表(`GET /ai/info` の `negotiation`。2026-12-07 追加)
+規則のシミュレーションの結果(**人の交渉のデータではない**。最低価格と上限の置き方は仮定)。数字は `models_ml/negotiation_sim.json` を読んで返すだけで、
+API の中では計算しない。測り直しは `python -m scripts.simulate_negotiation`。
+```json
+{
+  "rule": "合意の決め方(日本語の文。交渉の返り値の rule と同じ)",
+  "simulation": {
+    "available": true,
+    "what": "何の数字かの説明",
+    "runs_per_condition": 10000,
+    "secrecy_runs_per_condition": 2000,
+    "settle_share": [0.15, 0.85],
+    "conditions": [
+      {
+        "key": "sample", "label": "見本に近い", "assumption": "仮定の説明(日本語の文)",
+        "runs": 10000, "feasible": 5464, "agreed": 5464,
+        "before": {"seller_share_mean": 0.811, "at_max_rate": 0.431, "at_floor_rate": 0.0, "guess_rate": 0.366, "likely_candidates": 4, "buyer_max_known_rate": 0.879, "unsafe": 0},
+        "after": {"seller_share_mean": 0.52, "at_max_rate": 0.137, "at_floor_rate": 0.132, "guess_rate": 0.426, "likely_candidates": 6, "buyer_max_known_rate": 0.0, "unsafe": 0},
+        "probing": {"after_1_no_deal": 0.407, "after_5_no_deals": 0.735, "seed_known": 0.917}
+      }
+    ]
+  }
+}
+```
+- `before` = 2026-12-07 までの規則、`after` = いまの規則。`feasible` = 合意できる組(上限 ≥ 最低価格)、`agreed` = 合意した数(いまの規則)
+- `seller_share_mean`:分け合える幅のうち売り手が取った割合の平均。`at_max_rate` / `at_floor_rate`:買い手の上限ちょうど / 最低価格ちょうどの合意の割合
+- `guess_rate`:合意のあと、買い手がいちばん有力な最低価格を 1 つ言ったら当たる割合。`likely_candidates`:有力な候補の数(中央値)
+- `buyer_max_known_rate`:合意したとき、出品者が記録と規則から買い手の上限を確実に読み取れる割合
+- `unsafe`:最低価格割れ・上限超え・出品価格超え・合意できない組での合意の件数(0 のはず)
+- `probing`:わざと不成立にして探る買い手が最低価格を言い当てる割合(不成立 1 回・5 回・種を知っている場合)
+- `conditions` は 3 つ(`sample`・`default_max`・`wide`)。ファイルが無い・いまの規則と違う規則で測った数字のときは `simulation` が `{"available": false}` だけになる
+  - 「いまの規則と同じか」は、JSON の `rule`(往復の数・出発点の %・丸める単位・売り手の下げ幅・最後の位置の範囲と、規則の指紋)を、
+    いまの `negotiation_rule.constants()` と `fingerprint()` に突き合わせて決める。指紋は、決まった 60 組の交渉の結果から作るので、数字を変えても計算の中身を変えても変わる
 
 ## 規則の試し台(2026-12-07 追加。ログインなし)
 

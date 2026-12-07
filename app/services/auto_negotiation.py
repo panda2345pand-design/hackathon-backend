@@ -7,7 +7,8 @@
 
 相手の限度額を見せない:売り手の最低価格(items.min_price)と買い手の上限(negotiations.max_price)は、
 本人への返り値にしか入れない(app/schemas の to_detail / to_negotiation)。Gemini にも「限度額」としては渡さない。
-売り手の提示は最低価格まで下げず、歩み寄る幅は毎回変える(negotiation_rule)。提示の金額から最低価格を逆算できないようにするため。
+売り手の提示は最低価格まで下げず、歩み寄る幅は毎回変え、乱数の種はサーバーだけが作る(negotiation_rule)。提示の金額から最低価格を
+式で 1 つに決められないようにするため。それでも見当は付く(どこまで知られるかの数字は docs/negotiation_report.md)。
 """
 import json
 
@@ -45,9 +46,10 @@ def run(db: Session, buyer: User, item_id: str, max_price: int) -> Negotiation:
     """AI 同士の価格交渉を 1 回行い、記録を返す。合意したら、承諾済みの交渉(offers)を作る → 既存の購入がその金額で通る。"""
     item = _item_open_for(db, buyer, item_id)
     title, list_price = item.title, item.price
-    # 歩み寄る幅を決める乱数の種。商品・買い手・何回目か、から作る(毎回ちがう幅になる。あとから同じ計算をやり直すこともできる)
-    attempt = negotiations_repo.count_for(db, item.id, buyer.id) + 1
-    result = negotiation_rule.negotiate(list_price, item.min_price, max_price, seed=f"{item.id}:{buyer.id}:{attempt}")
+    # 歩み寄る幅を決める乱数の種は、サーバーだけが作る予測できない値にする(negotiation_rule.new_seed)。どこにも保存せず、返さない。
+    # はじめは「商品 id:買い手 id:何回目か」から作っていた。どれも買い手が知っている値なので、買い手が手元で同じ乱数を作り、
+    # 返ってきた提示額と合う最低価格を探せば、最低価格を言い当てられた(2026-12-07 のレビューで見つかり、直した)
+    result = negotiation_rule.negotiate(list_price, item.min_price, max_price, seed=negotiation_rule.new_seed())
 
     # ここまでは読み取りだけ。Gemini の返事を待つ数秒のあいだ DB のトランザクションを開けたままにしないよう、いったん閉じる。
     # 開けたままだと、待っている間に商品が売れても気づけない(MySQL は、トランザクションを始めた時点の内容を見せ続ける)
