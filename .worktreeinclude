@@ -1,0 +1,2 @@
+# Orca: 新しい worktree に元の checkout から private コピーするファイル(gitignore 済みのものだけ)
+local.db

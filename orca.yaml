@@ -1,0 +1,12 @@
+# Orca の設定(https://orca.dev/docs/model/orca-yaml)。タスクごとの worktree を作るときに使う。
+scripts:
+  setup: |
+    echo "backend worktree: $ORCA_WORKTREE_PATH"
+    test -x .venv/bin/python || { echo ".venv が共有されていません(元の checkout に .venv が要る)"; exit 1; }
+    .venv/bin/python -c "import fastapi, sqlalchemy, sklearn; print('venv ok')"
+setupAgentStartupPolicy: wait-for-setup
+worktree:
+  # 元の checkout と共有する(gitignore 済みの大きいフォルダ)
+  sharedDirectories:
+    - .venv
+    - data
