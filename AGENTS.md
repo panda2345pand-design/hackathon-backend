@@ -21,6 +21,16 @@
 | Claude Sonnet 5.5(effort medium) | 定型の設定変更、軽いスクリプト、デプロイの準備(実行はしない) |
 | 指揮役が自分で | 1〜2 コマンドで済む確認(起動確認・単発コマンド・ファイル確認)。ワーカーは起動しない |
 | Codex | 別の目でのレビュー。実装した担当とは別の製品がレビューする |
+| Antigravity(agy) | 3人目のレビュー。Codex と並べて、別ベンダーの目で変更を攻撃させる |
+| 有料ツール(Cursor・Devin・Grok など) | 使わない。上の担当で足りないと指揮役が判断したときだけ、理由と費用を書いてふうたに聞く |
+
+### pstack(Claude Code の担当だけ)
+
+- Claude Code には pstack(Poteto 作のスキル集、`/pstack:<名前>`)が入っている。Claude の担当は、変更を伴う作業を `/pstack:poteto-mode` の進め方で行う(依頼の種類→プレイブック→手順を To-do に写す→完了の証拠)。
+- 子エージェントを起動するときは、最初の1行に `Read /Users/fugamizutani/.claude/plugins/cache/cursor-plugins/pstack/0.15.51/skills/poteto-mode/worker.md before anything else.` を入れる。
+- **worker.md の上書き**(このリポジトリでは、worker.md より次を優先する):`git push` しない、GitHub に PR を作らない(ローカルのブランチで終え、指揮役が main にまとめる)、本番デプロイしない。
+- よく使うもの:バグ修正=Bug fix プレイブック(元の経路で失敗→成功を見せる)、影響範囲=`/pstack:blast-radius`、別の目のレビュー=`/pstack:interrogate`(3席のうち別ベンダー席は Orca の Codex / Antigravity ワーカーに渡す。指摘は再現コマンドを親が自分で流して確かめたものだけ残す)、長い作業の記録=`/pstack:show-me-your-work`。
+- Codex と Antigravity には pstack は無い。同じ考え方(証拠がなければ完了ではない/書いた本人に採点させない)をこの AGENTS.md の3章で守る。
 
 ## 3. 全担当で同じ決まり
 
