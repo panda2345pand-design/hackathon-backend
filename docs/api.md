@@ -204,6 +204,9 @@
     プロンプトを変えたときに画面が嘘になるので、サーバーから返す(テストは `tests/test_auto_negotiation.py` の `test_ai_inputs_list_is_what_the_prompt_is_made_of`)
   - プロンプトに出てくる金額は、やりとりに出ている提示額(買い手と出品者の両方に見える金額)だけ。最低価格・上限は、せりふを書く関数が引数で受け取らない
     (`test_limits_reach_neither_the_prompt_nor_the_ai_inputs_list`)。合意額がたまたま限度額と同じ金額になることはあるが、その金額が限度額だとは Gemini に伝えない
+  - **`withheld` が意味するのは「限度額としては渡していない」まで。** Gemini が限度額を推測できない、という意味ではない。Gemini は各往復の提示額と、
+    買い手の AI が限度に着いて動けない往復の「動けない」という印を受け取る(`given` の 3 つ目)ので、そこから推測できる可能性がある。
+    画面も「提示額や交渉の進み方から推測されることはあります」と書く(「知らない」「聞き出されても答えられない」とは書かない)
   - いまのプロンプトの作りを返す(記録ごとに保存した値ではない)。`source` が `fallback` の記録(Gemini が使えなかった・返事を使わなかった)でも同じ一覧が付く
 - `buyer`: 契約の案では一覧(GET)だけにあったが、POST の返り値にも入れている(同じ形にするため)
 - 合意したら、同じトランザクションで、既存の offers に `status=accepted, amount=agreed_price` の行を作る(`offer_id`)→ 既存の購入(`POST /items/{id}/purchase`)が合意額で通る。出品者には `auto_negotiation_agreed` のお知らせが届く

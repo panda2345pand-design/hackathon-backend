@@ -724,7 +724,8 @@ def test_limits_reach_neither_the_prompt_nor_the_ai_inputs_list(client, users, m
     合意額がたまたま限度額と同じ金額になることはある(その金額が限度額だとは、Gemini に伝えない)ので、
     「限度額の数字が無い」ではなく「提示額のほかに金額が無い・限度額という言葉が無い」で確かめる。"""
     import inspect
-    # せりふを書く関数は、最低価格も上限も引数で受け取らない(受け取っていないものは、プロンプトに入れようがない)
+    # せりふを書く関数は、最低価格も上限も引数で受け取らない(確かめているのは「限度額としては渡していない」まで。
+    # 提示額と「動けない」の印から Gemini が推測できる可能性は残る)
     assert list(inspect.signature(ai.negotiation_messages).parameters) == ["title", "rounds", "outcome", "agreed_price"]
 
     calls = []
