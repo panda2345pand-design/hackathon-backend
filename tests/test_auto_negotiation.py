@@ -250,7 +250,7 @@ def test_gemini_messages_are_used_and_the_prompt_has_no_limits(client, users, mo
     item = _create(client, users)  # 出品時の禁止物チェックも Gemini を使うので、出品してから差し替える
     monkeypatch.setattr(ai, "_ask_json", fake_ask)
     n = _negotiate(client, users["bob"], item["id"], 4500).json()
-    assert n["source"] == "gemini" and n["rounds"][0]["buyer_message"] == "3800円でお願いできますか。"
+    assert n["source"] == "gemini" and n["rounds"][0]["buyer_message"] == "¥3,800でお願いできますか。"  # 金額は画面と同じ形に直して使う
     assert n["agreed_price"] == 4300  # 金額は規則が決める(Gemini の返事には左右されない)
     assert len(prompts) == 1  # 会話全体で 1 回だけ呼ぶ
     # Gemini には、限度額であることを伝えない(「最低価格」「上限」という言葉を渡さない)
@@ -271,7 +271,8 @@ def test_last_round_buyer_offers_the_agreed_price_and_seller_accepts(monkeypatch
     monkeypatch.setattr(ai, "_ask_json", lambda prompt: prompts.append(prompt) or _gemini_answer(rounds))
     assert ai.negotiation_messages("本", rounds, "agreed", 3400)[1] == "gemini"
     assert "買い手が出した金額を売り手がそのまま受ける" in prompts[0]  # Gemini にも同じ流れで書かせる
-    assert "3600" not in prompts[0] and "上限" not in prompts[0] and "最低価格" not in prompts[0]  # 上限も最低価格も渡さない
+    assert "3600" not in prompts[0] and "3,600" not in prompts[0]  # 上限も最低価格も渡さない
+    assert "上限" not in prompts[0] and "最低価格" not in prompts[0]
 
 
 def test_messages_fall_back_when_gemini_answer_is_wrong(monkeypatch):
@@ -289,8 +290,11 @@ def test_messages_fall_back_when_gemini_answer_is_wrong(monkeypatch):
         monkeypatch.setattr(ai, "_ask_json", lambda prompt, a=answer: a)
         messages, source = ai.negotiation_messages("本", ROUNDS, "agreed", 4300)
         assert source == "fallback" and len(messages) == 2, answer
-    monkeypatch.setattr(ai, "_ask_json", lambda prompt: _gemini_answer(ROUNDS, buyer="{b}円でいかがですか"))  # 全角の数字も可
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt: _gemini_answer(ROUNDS, buyer="{b}円でいかがですか"))
     assert ai.negotiation_messages("本", ROUNDS, "agreed", 4300)[1] == "gemini"
+    # 別の金額の一部として入っているだけなら、金額が入っているとは数えない(¥14,300 は ¥4,300 ではない)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt: _gemini_answer(ROUNDS, seller="1{s}円でいかがでしょうか。"))
+    assert ai.negotiation_messages("本", ROUNDS, "agreed", 4300)[1] == "fallback"
 
 
 def test_fallback_messages_are_short_and_deterministic():
@@ -418,32 +422,200 @@ def test_gemini_lines_that_claim_a_move_without_one_are_not_used(monkeypatch):
     assert source == "fallback" and messages[2]["seller_message"] == "¥1,400でお願いできればと思います。"
     assert answer("{s}円でお願いします。")[1] == "gemini"
     prompt = prompts[-1]
-    assert "3往復目: 買い手の提示 1200円(前の往復より上げた) / 売り手の提示 1400円(前の往復と同じ)" in prompt
-    assert "2往復目: 買い手の提示 1100円(前の往復より上げた) / 売り手の提示 1400円(前の往復より下げた)" in prompt
+    assert "3往復目: 買い手の提示 ¥1,200(前の往復より上げた) / 売り手の提示 ¥1,400(前の往復と同じ)" in prompt
+    assert "2往復目: 買い手の提示 ¥1,100(前の往復より上げた) / 売り手の提示 ¥1,400(前の往復より下げた)" in prompt
     assert "同じ金額をもう一度お願いする言い方" in prompt and "歩み寄って" in prompt and "今回は見送ります" in prompt
     assert "「難しい」という言葉を使わない" in prompt and "相手に出していない金額を明かす言い方はさせない" in prompt
     assert "上限" not in prompt and "最低価格" not in prompt  # 限度額の名前は、Gemini に渡さない
 
 
+def _answer_with(monkeypatch, rounds, agreed, buyer_lines, seller_lines, prompts=None):
+    """Gemini が、往復ごとにこのせりふを返したことにする({b} {s} は、その往復の買い手・売り手の金額)。"""
+    got = {"rounds": [{"round": r["round"], "buyer_message": b.format(b=r["buyer_offer"]), "seller_message": s.format(s=r["seller_ask"])}
+                      for r, b, s in zip(rounds, buyer_lines, seller_lines)]}
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt: (prompts.append(prompt) if prompts is not None else None) or got)
+    return ai.negotiation_messages("本", rounds, "agreed" if agreed else "no_deal", agreed)
+
+
+HELD = [{"round": 1, "buyer_offer": 1000, "seller_ask": 1500}, {"round": 2, "buyer_offer": 1100, "seller_ask": 1400},
+        {"round": 3, "buyer_offer": 1200, "seller_ask": 1400}, {"round": 4, "buyer_offer": 1300, "seller_ask": 1300}]  # ¥1,300 で合意
+NO_DEAL = HELD[:3] + [{"round": 4, "buyer_offer": 1250, "seller_ask": 1400}]
+BUYER_PLAIN, SELLER_PLAIN = "{b}円でお願いします。", "{s}円でいかがでしょうか。"
+
+
 def test_gemini_lines_where_the_seller_claims_a_limit_are_not_used(monkeypatch):
-    """Gemini のせりふ:売り手が「難しい」と言っていたら使わない(全体を定型文にする)。そのあとの最後の往復で、規則がそれより安い金額を
-    決めて合意することがあり、嘘になるため。不成立で終わる最後の往復だけは、続きが無いので通す。"""
-    held = [{"round": 1, "buyer_offer": 1000, "seller_ask": 1500}, {"round": 2, "buyer_offer": 1100, "seller_ask": 1400},
-            {"round": 3, "buyer_offer": 1200, "seller_ask": 1400}, {"round": 4, "buyer_offer": 1300, "seller_ask": 1300}]
+    """Gemini のせりふ:売り手が、自分がどこまで下げられるかを言う・ほのめかす言い方をしていたら使わない(全体を定型文にする)。
+    「これ以上は難しい」と言ったあとの最後の往復で、規則がそれより安い金額を決めて合意することがある。「◯◯円まで下げられます」は、
+    本当の最低価格と違えば嘘になる(2026-12-09 の本番で、不成立の最後に「6500円まで下げられますが」と言った。本当の最低価格はもっと低い)。"""
+    def answer(rounds, agreed, seller_lines):
+        return _answer_with(monkeypatch, rounds, agreed, [BUYER_PLAIN] * 4, seller_lines)
 
-    def answer(rounds, agreed, lines):
-        got = {"rounds": [{"round": r["round"], "buyer_message": f"{r['buyer_offer']}円でお願いします。", "seller_message": line.format(s=r["seller_ask"])}
-                          for r, line in zip(rounds, lines)]}
-        monkeypatch.setattr(ai, "_ask_json", lambda prompt: got)
-        return ai.negotiation_messages("本", rounds, "agreed" if agreed else "no_deal", agreed)
-
-    plain = "{s}円でいかがでしょうか。"
-    messages, source = answer(held, 1300, [plain, plain, "{s}円です。これ以上のお値下げは難しいです。", "{s}円でお譲りします。"])
+    plain = SELLER_PLAIN
+    messages, source = answer(HELD, 1300, [plain, plain, "{s}円です。これ以上のお値下げは難しいです。", "{s}円でお譲りします。"])
     assert source == "fallback" and not any("難しい" in m["seller_message"] for m in messages)
-    assert answer(held, 1300, [plain, plain, "{s}円でお願いできればと思います。", "{s}円でお譲りします。"])[1] == "gemini"
-    no_deal = held[:3] + [{"round": 4, "buyer_offer": 1250, "seller_ask": 1400}]
-    assert answer(no_deal, None, [plain, plain, plain, "{s}円でも難しいため、残念ですが今回は見送ります。"])[1] == "gemini"  # 最後の不成立だけは可
-    assert answer(no_deal, None, [plain, "{s}円より下は難しいです。", plain, "残念ですが、{s}円では今回は見送ります。"])[1] == "fallback"
+    assert answer(HELD, 1300, [plain, plain, "{s}円でお願いできればと思います。", "{s}円でお譲りします。"])[1] == "gemini"
+    assert answer(NO_DEAL, None, [plain, "{s}円より下は難しいです。", plain, plain])[1] == "fallback"
+    claims = ["{s}円まで下げられます。", "ここまでなら大丈夫です。{s}円でいかがでしょうか。", "{s}円が限界です。", "{s}円が精一杯です。",
+              "{s}円がギリギリのお値段です。", "ｷﾞﾘｷﾞﾘですが{s}円でいかがでしょうか。", "これ以上は下げられませんが、{s}円でいかがでしょうか。",
+              "これ以上のお値下げはできかねます。{s}円でお願いします。", "{s}円までなら対応できます。", "{s}円が下限です。", "最低でも{s}円でお願いします。",
+              "その金額は厳しいので、{s}円でいかがでしょうか。", "できる限りお値下げして{s}円です。", "{s}円までお値下げできます。"]
+    for claim in claims:  # どの往復で言っても使わない(動いた往復でも、動かなかった往復でも)
+        for at in (0, 1, 2):
+            lines = [plain] * 4
+            lines[at] = claim
+            messages, source = answer(NO_DEAL, None, lines)
+            assert source == "fallback", (claim, at)
+            assert messages == ai._fallback_messages(NO_DEAL, None)  # 定型文にもどる
+        assert answer(HELD, 1300, [plain, plain, plain, claim])[1] == "fallback", claim  # 合意する最後の往復でも
+    # 金額を出すだけ・下げたと言うだけのせりふは通す(言い方の一覧が、ふつうのせりふまで弾かない)
+    for fine in ["{s}円までお値下げします。", "値下げして{s}円でご提案します。", "{s}円ならお譲りできます。", "では、下げて{s}円はいかがですか。",
+                 "{s}円でお願いできればと思います。", "お返事ありがとうございます。{s}円にお値下げいたします。"]:
+        assert answer(NO_DEAL, None, [plain, fine, plain, plain])[1] == "gemini", fine
+
+
+def test_gemini_lines_where_the_buyer_hints_at_the_ceiling_are_not_used(monkeypatch):
+    """Gemini のせりふ:買い手が、自分がいくらまで出せるかを言う・ほのめかす言い方をしていたら使わない(全体を定型文にする)。
+    「これ以上は難しいです」の仲間は、限度に着いて同じ金額をくり返し、そのあとも上がらない往復でだけ通す(定型文と同じ)。"""
+    def answer(rounds, agreed, buyer_lines):
+        return _answer_with(monkeypatch, rounds, agreed, buyer_lines, [SELLER_PLAIN] * len(rounds))
+
+    plain = BUYER_PLAIN
+    hints = ["予算は{b}円までです。", "{b}円が上限です。", "{b}円までしか出せません。", "{b}円までなら購入できます。", "{b}円が精一杯です。",
+             "{b}円が限界です。", "ギリギリですが{b}円でお願いします。", "最高で{b}円です。", "ここまでが限度です。{b}円でお願いします。"]
+    for hint in hints:
+        for at in (0, 1, 2, 3):
+            lines = [plain] * 4
+            lines[at] = hint
+            messages, source = answer(NO_DEAL, None, lines)
+            assert source == "fallback", (hint, at)
+            assert messages == ai._fallback_messages(NO_DEAL, None)
+    # 金額を上げた往復の買い手は「これ以上は難しい」と言わない(次の往復でまた上げるので、嘘になる)
+    for hold in ["{b}円でお願いします。これ以上は難しいです。", "これ以上は出せませんが、{b}円でお願いします。", "{b}円より上は厳しいです。"]:
+        assert answer(NO_DEAL, None, [plain, hold, plain, plain])[1] == "fallback", hold
+    # 限度に着いて動けない買い手(上限 ¥300:¥200 をくり返して不成立)は言ってよい
+    stuck = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate([(100, 3000), (200, 2800), (200, 2600), (200, 2400)])]
+    said = "{b}円でお願いできればと思います。これ以上は難しいです。"
+    messages, source = answer(stuck, None, [plain, plain, said, said])
+    assert source == "gemini" and messages[2]["buyer_message"] == "¥200でお願いできればと思います。これ以上は難しいです。"
+    assert answer(stuck, None, [plain, plain, "予算は{b}円までです。", plain])[1] == "fallback"  # 動けない往復でも、限度額の名前は言わない
+    # 同じ金額をくり返したあとで、最後の往復に上がる買い手(¥200 → 合意 ¥300)は言わない
+    goes_up = stuck[:3] + [{"round": 4, "buyer_offer": 300, "seller_ask": 300}]
+    assert answer(goes_up, 300, [plain, plain, said, plain])[1] == "fallback"
+    assert answer(goes_up, 300, [plain, plain, plain, plain])[1] == "gemini"
+
+
+def test_last_seller_line_of_a_no_deal_is_always_the_fixed_line(monkeypatch):
+    """不成立で終わる最後の往復の売り手のせりふは、Gemini が何を返しても、決まった文にする(金額と、見送ることだけを言う)。
+    本番では、ここで Gemini が「6500円まで下げられますが、残念ですが今回は見送ります。」と、限界(しかも本当の最低価格と違う金額)を言った。"""
+    prompts = []
+    fixed = "残念ですが、¥1,400でも折り合いませんでしたので、今回は見送ります。"
+    for last in ["{s}円まで下げられますが、残念ですが今回は見送ります。", "{s}円でも難しいため、残念ですが今回は見送ります。", "ご縁がありませんでした。", ""]:
+        messages, source = _answer_with(monkeypatch, NO_DEAL, None, [BUYER_PLAIN] * 4, [SELLER_PLAIN] * 3 + [last], prompts)
+        assert source == "gemini" and messages[3]["seller_message"] == fixed, last
+        assert messages[2]["seller_message"] == "¥1,400でいかがでしょうか。"  # ほかのせりふは Gemini のもの
+    assert f"最後の往復の seller_message は、次の文をそのまま書く:「{fixed}」" in prompts[-1]  # Gemini にも、前後がつながるように伝える
+    assert fixed == ai._fallback_messages(NO_DEAL, None)[3]["seller_message"]  # 定型文と同じ文
+    assert not ai._says(fixed, ai.SELLER_LIMIT_WORDS)
+    # 合意する交渉の最後は、今までどおり Gemini のせりふ
+    messages, source = _answer_with(monkeypatch, HELD, 1300, [BUYER_PLAIN] * 4, [SELLER_PLAIN] * 3 + ["{s}円でお譲りします。"], prompts)
+    assert source == "gemini" and messages[3]["seller_message"] == "¥1,300でお譲りします。" and "そのまま書く" not in prompts[-1]
+
+
+def test_gemini_lines_are_written_the_same_way_as_the_screen(monkeypatch):
+    """Gemini のせりふの書き方をそろえる:金額は ¥6,500 の形(画面と定型文と同じ)、文の終わりは「。」。
+    本番では「6500円」と書かれ、文の終わりが「？」の交渉と「。」の交渉があった。言っている内容は変えない。"""
+    assert ai._tidy("恐れ入りますが、5000円でお譲りいただけないでしょうか？", 5000) == "恐れ入りますが、¥5,000でお譲りいただけないでしょうか。"
+    for written in ["6500円", "6,500円", "¥6500", "¥6,500", "￥6,500", "６５００円", "６，５００円", "6500 円", "¥6,500円", "6500"]:
+        assert ai._tidy(f"では、{written}でいかがでしょうか", 6500) == "では、¥6,500でいかがでしょうか。", written
+    assert ai._tidy("ありがとうございます！では4往復目ですので、800円でお願いします!?", 800) == "ありがとうございます。では4往復目ですので、¥800でお願いします。"
+    assert ai._tidy("16500円ではなく6500円で。", 6500) == "¥16,500ではなく¥6,500で。"  # ほかの金額も同じ形にする(別の金額にはしない)
+    assert ai._mentions("¥6,500でお願いします。", 6500)
+    assert not ai._mentions("¥16,500でお願いします。", 6500) and not ai._mentions("¥6,500,000でお願いします。", 6500)
+    prompts = []
+    messages, source = _answer_with(monkeypatch, HELD, 1300, ["{b}円でいかがでしょう？"] * 4, ["{s}円はいかがですか？"] * 3 + ["{s}円でお譲りします！"], prompts)
+    assert source == "gemini"
+    assert [m["buyer_message"] for m in messages] == [f"¥{b:,}でいかがでしょう。" for b in (1000, 1100, 1200, 1300)]
+    assert messages[3]["seller_message"] == "¥1,300でお譲りします。"
+    assert "「¥1,000」の形" in prompts[0] and "「◯◯円」とは書かない" in prompts[0] and "文の終わりは、どのせりふも「。」にする" in prompts[0]
+    assert "円(" not in prompts[0] and "4往復目に ¥1,300で合意" in prompts[0]  # Gemini に渡す金額も ¥ の形
+
+
+# 2026-12-09 に本番で Gemini が書いた 16 本(同じ商品への 2 回の交渉。research/2026-12-07-boost/prod_check_report.md)
+PROD_NO_DEAL = [  # 上限 ¥5,000 → 不成立
+    (4400, "恐れ入りますが、4400円でお譲りいただけないでしょうか。", 7300, "ご検討ありがとうございます。7300円ではいかがでしょうか。"),
+    (4500, "歩み寄りまして4500円ではいかがでしょうか。", 7100, "お返事ありがとうございます。値下げして7100円でご提案します。"),
+    (4700, "さらに歩み寄り、4700円ではいかがでしょうか。", 6600, "ご提示ありがとうございます。では、6600円にお値下げいたします。"),
+    (4800, "もう少し上げまして、4800円でお願いできませんでしょうか。", 6500, "6500円まで下げられますが、残念ですが今回は見送ります。"),
+]
+PROD_AGREED = [  # 上限 ¥7,000 → ¥6,200 で合意
+    (5000, "恐れ入りますが、5000円でお譲りいただけないでしょうか？", 7200, "ご検討ありがとうございます。7200円ではいかがでしょうか？"),
+    (5400, "お返事ありがとうございます。歩み寄って5400円でお願いできますか？", 7100, "ご提案感謝します。こちらも歩み寄り、7100円でご検討願えますか？"),
+    (6000, "ありがとうございます。では、さらに上げて6000円ではいかがでしょう？", 6600, "お心遣いありがとうございます。では、下げて6600円はいかがですか？"),
+    (6200, "もう一歩歩み寄り、6200円で購入させていただきたいです。", 6200, "歩み寄っていただきありがとうございます。6200円でお譲りいたします。"),
+]
+
+
+def test_the_lines_gemini_wrote_in_production_pass_except_the_one_that_claimed_a_limit(monkeypatch):
+    """言い方の一覧が、ふつうのせりふまで弾かないこと:本番の 16 本のうち、弾くのは「6500円まで下げられますが…」の 1 本だけ。"""
+    blocked = [line for _, buyer, _, seller in PROD_NO_DEAL + PROD_AGREED
+               for line, words in ((buyer, ai.BUYER_LIMIT_WORDS + ai.BUYER_HOLD_WORDS), (seller, ai.SELLER_LIMIT_WORDS)) if ai._says(line, words)]
+    assert blocked == ["6500円まで下げられますが、残念ですが今回は見送ります。"]  # 「下げられ」に当たる
+
+    def run(prod, agreed):
+        rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, _, s, _) in enumerate(prod)]
+        got = {"rounds": [{"round": i + 1, "buyer_message": buyer, "seller_message": seller} for i, (_, buyer, _, seller) in enumerate(prod)]}
+        monkeypatch.setattr(ai, "_ask_json", lambda prompt: got)
+        return rounds, ai.negotiation_messages("Snap on TF-5", rounds, "agreed" if agreed else "no_deal", agreed)
+
+    # 合意した交渉:8 本とも使う。金額の形と文の終わりだけがそろう
+    _, (messages, source) = run(PROD_AGREED, 6200)
+    assert source == "gemini"
+    assert messages[0] == {"buyer_message": "恐れ入りますが、¥5,000でお譲りいただけないでしょうか。", "seller_message": "ご検討ありがとうございます。¥7,200ではいかがでしょうか。"}
+    assert messages[3] == {"buyer_message": "もう一歩歩み寄り、¥6,200で購入させていただきたいです。", "seller_message": "歩み寄っていただきありがとうございます。¥6,200でお譲りいたします。"}
+    # 不成立の交渉:7 本はそのまま使い、最後の売り手のせりふは決まった文になる(Gemini の「6500円まで下げられますが」は出ない)
+    _, (messages, source) = run(PROD_NO_DEAL, None)
+    assert source == "gemini"
+    assert messages[2] == {"buyer_message": "さらに歩み寄り、¥4,700ではいかがでしょうか。", "seller_message": "ご提示ありがとうございます。では、¥6,600にお値下げいたします。"}
+    assert messages[3] == {"buyer_message": "もう少し上げまして、¥4,800でお願いできませんでしょうか。",
+                           "seller_message": "残念ですが、¥6,500でも折り合いませんでしたので、今回は見送ります。"}
+    assert not any("下げられ" in m["seller_message"] for m in messages)
+    # 同じ言い方を、最後より前の往復で言っていたら、全体を定型文にする
+    early = [PROD_NO_DEAL[0], PROD_NO_DEAL[1], (4700, PROD_NO_DEAL[2][1], 6600, "6600円まで下げられますが、いかがでしょうか。"), PROD_NO_DEAL[3]]
+    rounds, (messages, source) = run(early, None)
+    assert source == "fallback" and messages == ai._fallback_messages(rounds, None)
+    for prod, agreed in ((PROD_NO_DEAL, None), (PROD_AGREED, 6200)):  # どちらの交渉も、金額は ¥ の形、文の終わりは「。」(ばらつかない)
+        for m in run(prod, agreed)[1][0]:
+            text = m["buyer_message"] + m["seller_message"]
+            assert m["buyer_message"].endswith("。") and m["seller_message"].endswith("。") and "？" not in text and "円" not in text, m
+
+
+def test_no_line_states_or_hints_at_its_own_limit():
+    """必ず守る性質(定型文。乱数の 3,000 組):売り手のせりふに、自分の下限を言う言い方が出ない。買い手のせりふに、上限を言う言い方が出ない。
+    買い手が「これ以上は難しい」の仲間を言うのは、限度に着いて動けず、そのあとも金額が上がらない往復だけ。
+    定型文は、Gemini のせりふにかける検査をそのまま通る(検査が、定型文より厳しくも甘くもない)。金額は ¥ の形、文の終わりは「。」。"""
+    import random
+    rnd = random.Random(9)
+    held = no_deal = 0
+    for i in range(3000):
+        price = rnd.choice([300, 1500, 3000, 4000, 6500, 12000, 30000])
+        floor, max_price = rnd.randrange(price // 2, price + 1, 100), rnd.randrange(100, price, 100)
+        result, messages = _lines(price, floor, max_price, i)
+        rounds = result["rounds"]
+        for j, (r, m, (buyer_moved, _)) in enumerate(zip(rounds, messages, ai._moved(rounds))):
+            buyer, seller = m["buyer_message"], m["seller_message"]
+            assert not ai._says(seller, ai.SELLER_LIMIT_WORDS), (rounds, m)
+            assert not ai._says(buyer, ai.BUYER_LIMIT_WORDS), (rounds, m)
+            if ai._says(buyer, ai.BUYER_HOLD_WORDS):
+                held += 1
+                assert not buyer_moved and not ai._buyer_goes_up_later(rounds, j), (rounds, m)
+            assert f"¥{r['buyer_offer']:,}" in buyer and f"¥{r['seller_ask']:,}" in seller and "円" not in buyer + seller, (rounds, m)
+            assert buyer.endswith("。") and seller.endswith("。") and not set(buyer + seller) & set("?？!！"), (rounds, m)
+        if result["outcome"] == "no_deal":
+            no_deal += 1
+            assert messages[-1]["seller_message"] == ai._decline_line(rounds[-1]["seller_ask"])
+        # 定型文を Gemini の返事として渡すと、1 字も変わらずに通る
+        assert ai._valid_messages({"rounds": messages}, rounds, result["agreed_price"]) == messages, (rounds, messages)
+    assert held > 20 and no_deal > 500
 
 
 def _amounts(rounds):
