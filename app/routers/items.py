@@ -9,7 +9,7 @@ from app.repositories import items as items_repo
 from app.repositories import likes as likes_repo
 from app.services import auto_negotiation
 from app.services import items as items_service
-from app.services import ml_gateway, negotiation_rule
+from app.services import ai, ml_gateway, negotiation_rule
 from app.services import offers as offers_service
 
 router = APIRouter(tags=["items"])
@@ -31,8 +31,10 @@ def _detail(db: Session, item, viewer: User | None) -> S.ItemDetail:
 
 
 def _negotiation(n, viewer: User) -> S.NegotiationOut:
-    """交渉の記録を JSON の形にする。買い手の上限(max_price)は買い手本人にだけ返す。"""
-    return S.to_negotiation(n, show_max_price=n.buyer_id == viewer.id, rule=negotiation_rule.rule_text())
+    """交渉の記録を JSON の形にする。買い手の上限(max_price)は買い手本人にだけ返す。
+    Gemini に渡す項目・渡さない項目の名前(ai_inputs)は、買い手にも出品者にも同じものを返す(金額は入っていない)。"""
+    return S.to_negotiation(n, show_max_price=n.buyer_id == viewer.id, rule=negotiation_rule.rule_text(),
+                            ai_inputs=ai.negotiation_inputs())
 
 
 @router.get("/categories")

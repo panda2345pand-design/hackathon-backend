@@ -20,7 +20,8 @@ def test_works_without_login(client):
     r = client.post(URL, json=body(5000, 4000, 4500))  # Authorization ヘッダーなし
     assert r.status_code == 200, r.text
     out = r.json()
-    assert set(out) == {"outcome", "agreed_price", "list_price", "rounds", "source", "rule"}
+    assert set(out) == {"outcome", "agreed_price", "list_price", "rounds", "source", "rule", "ai_inputs"}
+    assert out["ai_inputs"] == ai.negotiation_inputs()  # 本番の交渉で Gemini に渡す項目の名前(試し台は Gemini を呼ばない)
     assert out["list_price"] == 5000 and out["source"] == "fallback" and out["rule"] == negotiation_rule.rule_text()
     for rnd in out["rounds"]:
         assert set(rnd) == {"round", "buyer_offer", "buyer_message", "seller_ask", "seller_message"}

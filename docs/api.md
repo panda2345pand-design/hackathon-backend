@@ -179,6 +179,10 @@
   "offer_id": "…",
   "source": "gemini",
   "rule": "合意の決め方(日本語の文)",
+  "ai_inputs": {
+    "given": ["商品名", "各往復の提示額", "前の往復から金額を動かしたか(動かせない場合も)", "結果(合意額か、不成立か)"],
+    "withheld": ["売り手の最低価格", "買い手の上限"]
+  },
   "created_at": "…",
   "buyer": {"id": "…", "name": "…"}
 }
@@ -194,6 +198,13 @@
   テストは `tests/test_auto_negotiation.py` の `test_agreed_then_purchase_at_agreed_price` が返り値の項目を全部数えている)
 - `source`: せりふの出どころ。`gemini` | `fallback`(Gemini が使えない・返事の形が違う・せりふの金額が違う・限度を言う言い方が入っているときの定型文)。
   `gemini` のときも、金額の書き方と文の終わりはそろえ直してあり、不成立の最後の売り手のせりふだけは決まった文(上の「せりふ」)
+- `ai_inputs`(2026-12-09 追加): せりふを書く Gemini に渡す項目(`given`)と、渡さない項目(`withheld`)の**名前**。画面の「Gemini に渡すもの・渡さないもの」が、そのまま出す。
+  - 入っているのは項目の名前だけで、金額は 1 つも入らない。買い手が読んでも出品者が読んでも同じ内容(`GET /items/{id}/negotiations` でも同じ)
+  - `given` は、プロンプトの材料を作る所(`app/services/ai.py` の `_negotiation_material()`)が使っている名前そのもの。画面に決め打ちで書くと、
+    プロンプトを変えたときに画面が嘘になるので、サーバーから返す(テストは `tests/test_auto_negotiation.py` の `test_ai_inputs_list_is_what_the_prompt_is_made_of`)
+  - プロンプトに出てくる金額は、やりとりに出ている提示額(買い手と出品者の両方に見える金額)だけ。最低価格・上限は、せりふを書く関数が引数で受け取らない
+    (`test_limits_reach_neither_the_prompt_nor_the_ai_inputs_list`)。合意額がたまたま限度額と同じ金額になることはあるが、その金額が限度額だとは Gemini に伝えない
+  - いまのプロンプトの作りを返す(記録ごとに保存した値ではない)。`source` が `fallback` の記録(Gemini が使えなかった・返事を使わなかった)でも同じ一覧が付く
 - `buyer`: 契約の案では一覧(GET)だけにあったが、POST の返り値にも入れている(同じ形にするため)
 - 合意したら、同じトランザクションで、既存の offers に `status=accepted, amount=agreed_price` の行を作る(`offer_id`)→ 既存の購入(`POST /items/{id}/purchase`)が合意額で通る。出品者には `auto_negotiation_agreed` のお知らせが届く
   (文の最後に、出品者本人の得が付く:「…¥4,300 で合意しました(あなたが入れた最低価格 ¥4,000 より ¥300 高い金額です)」。最低価格は、交渉した時点の値。
@@ -307,11 +318,14 @@ API の中では計算しない。測り直しは `python -m scripts.simulate_ne
     {"round": 1, "buyer_offer": 3300, "buyer_message": "…", "seller_ask": 4900, "seller_message": "…"}
   ],
   "source": "fallback",
-  "rule": "合意の決め方(日本語の文)"
+  "rule": "合意の決め方(日本語の文)",
+  "ai_inputs": {"given": ["商品名", "…"], "withheld": ["売り手の最低価格", "買い手の上限"]}
 }
 ```
 - `outcome`・`agreed_price`・`rounds` の意味は Negotiation と同じ(上の「AI 同士の価格交渉」の規則そのもの)
 - **DB に書かない・読まない**(本物の商品の最低価格は使わない)。**Gemini を呼ばない**(せりふは定型文なので `source` はいつも `fallback`)
+- `ai_inputs` は Negotiation と同じ内容(本番の交渉で Gemini に渡す項目・渡さない項目の名前)。試し台そのものは Gemini を呼ばないので、
+  画面は「実際の交渉では」と範囲を付けて出す
 - 乱数の種はリクエストごとにサーバーで作る(`secrets`)。同じ 3 つの数字でも、歩み寄り方は毎回変わる(合意するかどうかは変わらない)
 - 入れた `min_price`・`max_price` は返り値に入れない
   (画面は、自分で入れた 2 つの数字を持っているので、不成立のとき「上限が最低価格に ¥◯◯ 届きませんでした」と出している。本番の交渉の画面では出さない)

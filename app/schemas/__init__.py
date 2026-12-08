@@ -149,6 +149,12 @@ class NegotiationRound(BaseModel):
     seller_message: str
 
 
+class NegotiationAiInputs(BaseModel):
+    """せりふを書く Gemini に渡す項目と、渡さない項目の名前(services/ai.py の negotiation_inputs)。金額は入らない。"""
+    given: list[str]
+    withheld: list[str]
+
+
 class NegotiationOut(BaseModel):
     id: str
     item_id: str
@@ -160,6 +166,7 @@ class NegotiationOut(BaseModel):
     offer_id: str | None
     source: str  # せりふの出どころ gemini | fallback
     rule: str
+    ai_inputs: NegotiationAiInputs  # 項目の名前だけ。買い手にも出品者にも同じ内容
     created_at: datetime
     buyer: UserRef
 
@@ -172,6 +179,7 @@ class NegotiationPreviewOut(BaseModel):
     rounds: list[NegotiationRound]
     source: str  # せりふの出どころ。試し台はいつも fallback(Gemini を呼ばない)
     rule: str
+    ai_inputs: NegotiationAiInputs  # 本番の交渉で Gemini に渡す項目の名前(試し台そのものは Gemini を呼ばない)
 
 
 class ImageOut(BaseModel):
@@ -219,11 +227,12 @@ def to_offer(o: Offer) -> OfferOut:
                     amount=o.amount, message=o.message, ai_comment=o.ai_comment, status=o.status, created_at=o.created_at)
 
 
-def to_negotiation(n: Negotiation, show_max_price: bool, rule: str) -> NegotiationOut:
-    """show_max_price は、読んでいるのが買い手本人のときだけ True にする(出品者には上限を見せない)。"""
+def to_negotiation(n: Negotiation, show_max_price: bool, rule: str, ai_inputs: dict) -> NegotiationOut:
+    """show_max_price は、読んでいるのが買い手本人のときだけ True にする(出品者には上限を見せない)。
+    ai_inputs は、Gemini に渡す項目・渡さない項目の名前(金額は入っていない。だれが読んでも同じ)。"""
     return NegotiationOut(id=n.id, item_id=n.item_id, outcome=n.outcome, agreed_price=n.agreed_price, list_price=n.list_price,
                           max_price=n.max_price if show_max_price else None, rounds=json.loads(n.rounds),
-                          offer_id=n.offer_id, source=n.source, rule=rule, created_at=n.created_at,
+                          offer_id=n.offer_id, source=n.source, rule=rule, ai_inputs=ai_inputs, created_at=n.created_at,
                           buyer=UserRef(id=n.buyer.id, name=n.buyer.name))
 
 
