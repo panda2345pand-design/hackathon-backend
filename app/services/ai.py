@@ -70,27 +70,36 @@ def _generate(prompt):
     return r
 
 
-# 同じ問い合わせをもう1本出すまでの待ち時間(秒)と、あきらめるまでの時間(秒)
+# 同じ問い合わせをもう1本出すまでの待ち時間(秒)と、そこからあきらめるまでの時間(秒)。最初から数えると 3 + 25 = 28 秒
 HEDGE_AFTER_SECONDS, GIVE_UP_SECONDS = 3.0, 25.0
+# AI 同士の交渉のせりふだけは、最初の1本を出したときから数えて 10 秒であきらめ、定型のせりふにする(買い手が画面の前で待っている。金額と結果は規則で決まっている)。
+# なぜ 10 秒か:本番のログ(2026-12-07〜09 の 34 回)で 1 回の中央値は 3.2 秒。AI 交渉 5 回のうち 4 回は 2.8〜6.5 秒で返り、残りの 1 回は 28 秒待っても返らなかった
+NEGOTIATION_GIVE_UP_SECONDS = 10.0
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini")
 
 
-def _ask_json(prompt) -> dict | None:
+def _ask_json(prompt, give_up: float | None = None) -> dict | None:
     """Gemini に JSON で答えさせる。失敗したら None(呼び出し側が fallback に切り替える)。
 
     遅い回への対策(2026-11-15 実測):同じ問い合わせでも、約2秒で返る回と 5〜13秒かかる回がある。
     原因は、thinking_budget=0 を指定してもモデルが考えてしまう回があること(ログの thoughts が 400〜1800 トークンの回が遅い)。
     モデル側の動きでこちらからは止められないので、3秒たっても返らなければ同じ問い合わせをもう1本出し、先に返った方を使う。
     代わりに、遅い回は Gemini を2回呼ぶ分だけ料金が増える。
+
+    give_up:最初の1本を出したときから数えて、あきらめるまでの秒数(2本目を待つ時間もこの中に入る)。
+    渡さなければ今までどおり HEDGE_AFTER_SECONDS + GIVE_UP_SECONDS(28 秒)。
     """
     if not _gemini():
         return None
+    if give_up is None:
+        give_up = HEDGE_AFTER_SECONDS + GIVE_UP_SECONDS
+    t0 = time.monotonic()
     futures = [_pool.submit(_generate, prompt)]
-    done, _ = wait(futures, timeout=HEDGE_AFTER_SECONDS)
-    if not done:
+    done, _ = wait(futures, timeout=min(HEDGE_AFTER_SECONDS, give_up))
+    if not done and time.monotonic() - t0 < give_up:
         futures.append(_pool.submit(_generate, prompt))
     try:
-        for f in as_completed(futures, timeout=GIVE_UP_SECONDS):
+        for f in as_completed(futures, timeout=max(0.0, give_up - (time.monotonic() - t0))):
             try:
                 data = json.loads(f.result().text)
                 if isinstance(data, dict):
@@ -98,7 +107,7 @@ def _ask_json(prompt) -> dict | None:
             except Exception as e:  # 片方が失敗しても、もう片方を待つ
                 log.warning("Gemini call failed: %r", e)
     except TimeoutError:
-        log.warning("Gemini call timed out after %.0fs", GIVE_UP_SECONDS)
+        log.warning("Gemini call timed out after %.0fs", time.monotonic() - t0)
     return None
 
 
@@ -422,6 +431,7 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
       交渉を終える文は「◯◯円まで下げられますが」のように限界を言いやすく(2026-12-09 の本番でそう言った)、言う中身は金額と見送ることだけで
       決まっているので、Gemini に任せる意味が無い。
     - 金額の書き方(¥6,500)と文の終わり(。)は、Gemini に指示したうえで、返事もそろえ直す(_tidy)。
+    - Gemini を待つのは NEGOTIATION_GIVE_UP_SECONDS(10 秒)まで。過ぎたら定型のせりふにする(source は "fallback"。金額と結果は同じ)。
     """
     lines = []
     for i, (r, (buyer_moved, seller_moved)) in enumerate(zip(rounds, _moved(rounds))):
@@ -459,7 +469,8 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
         "金額を動かした往復の買い手には、その金額が限界だと分かる言い方をさせない。"
         "「◯◯のつもりでした」のように、相手に出していない金額を明かす言い方はさせない。"
         "上に書かれていない金額や、商品について与えられていないこと(状態・付属品・理由など)は書かない。\n"
-        '出力は JSON: {"rounds": [{"round": 1, "buyer_message": "...", "seller_message": "..."}]}')
+        '出力は JSON: {"rounds": [{"round": 1, "buyer_message": "...", "seller_message": "..."}]}',
+        give_up=NEGOTIATION_GIVE_UP_SECONDS)
     messages = _valid_messages(data, rounds, agreed_price)
     if messages:
         return messages, "gemini"

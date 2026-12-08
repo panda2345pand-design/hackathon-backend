@@ -1,4 +1,8 @@
 """AI 同士の価格交渉のテスト:最低価格の設定と非公開、交渉 → 合意額での購入、回数の上限、せりふ(Gemini / 定型文)。"""
+import json
+import time
+from types import SimpleNamespace
+
 from sqlalchemy import select
 
 from app.db import SessionLocal
@@ -243,7 +247,7 @@ def test_gemini_messages_are_used_and_the_prompt_has_no_limits(client, users, mo
     monkeypatch.setattr(negotiation_rule, "negotiate",
                         lambda price, floor, max_price, seed: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
 
-    def fake_ask(prompt):
+    def fake_ask(prompt, **_):
         prompts.append(prompt)
         return _gemini_answer(rounds)
 
@@ -268,7 +272,7 @@ def test_last_round_buyer_offers_the_agreed_price_and_seller_accepts(monkeypatch
     assert not any("3,600" in m["buyer_message"] + m["seller_message"] or "上限" in m["buyer_message"] for m in messages)
 
     prompts = []
-    monkeypatch.setattr(ai, "_ask_json", lambda prompt: prompts.append(prompt) or _gemini_answer(rounds))
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: prompts.append(prompt) or _gemini_answer(rounds))
     assert ai.negotiation_messages("本", rounds, "agreed", 3400)[1] == "gemini"
     assert "買い手が出した金額を売り手がそのまま受ける" in prompts[0]  # Gemini にも同じ流れで書かせる
     assert "3600" not in prompts[0] and "3,600" not in prompts[0]  # 上限も最低価格も渡さない
@@ -287,14 +291,54 @@ def test_messages_fall_back_when_gemini_answer_is_wrong(monkeypatch):
         _gemini_answer(ROUNDS, seller="{s}円です。" + "あ" * 80),            # 長すぎる
     ]
     for answer in wrong_answers:
-        monkeypatch.setattr(ai, "_ask_json", lambda prompt, a=answer: a)
+        monkeypatch.setattr(ai, "_ask_json", lambda prompt, a=answer, **_: a)
         messages, source = ai.negotiation_messages("本", ROUNDS, "agreed", 4300)
         assert source == "fallback" and len(messages) == 2, answer
-    monkeypatch.setattr(ai, "_ask_json", lambda prompt: _gemini_answer(ROUNDS, buyer="{b}円でいかがですか"))
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: _gemini_answer(ROUNDS, buyer="{b}円でいかがですか"))
     assert ai.negotiation_messages("本", ROUNDS, "agreed", 4300)[1] == "gemini"
     # 別の金額の一部として入っているだけなら、金額が入っているとは数えない(¥14,300 は ¥4,300 ではない)
-    monkeypatch.setattr(ai, "_ask_json", lambda prompt: _gemini_answer(ROUNDS, seller="1{s}円でいかがでしょうか。"))
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: _gemini_answer(ROUNDS, seller="1{s}円でいかがでしょうか。"))
     assert ai.negotiation_messages("本", ROUNDS, "agreed", 4300)[1] == "fallback"
+
+
+# ---------- Gemini が遅いとき(AI 交渉だけ、最初から数えて 10 秒であきらめる) ----------
+def _slow_gemini(monkeypatch, client, users, seconds, give_up):
+    """商品を出品してから、Gemini につながっていて 1 回の呼び出しに seconds 秒かかることにする(返事そのものは正しい)。
+    テストを速くするため、あきらめるまでの時間は give_up 秒に縮める。返り値は (商品, 規則が決めた往復)。"""
+    rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate([(3800, 4800), (4000, 4500), (4300, 4300)])]
+    monkeypatch.setattr(negotiation_rule, "negotiate",
+                        lambda price, floor, max_price, seed: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
+    item = _create(client, users)  # 出品時の禁止物チェックも Gemini を使うので、出品してから差し替える
+
+    def generate(prompt):
+        time.sleep(seconds)
+        return SimpleNamespace(text=json.dumps(_gemini_answer(rounds)))
+
+    monkeypatch.setattr(ai, "_gemini", lambda: object())
+    monkeypatch.setattr(ai, "_generate", generate)
+    monkeypatch.setattr(ai, "HEDGE_AFTER_SECONDS", 0.1)
+    monkeypatch.setattr(ai, "NEGOTIATION_GIVE_UP_SECONDS", give_up)
+    return item, rounds
+
+
+def test_negotiation_gives_up_on_a_slow_gemini_and_uses_the_fixed_lines(client, users, monkeypatch):
+    """Gemini が打ち切りまでに返らなければ、待ち切らずに定型のせりふで返す(source=fallback)。金額と結果は規則のまま。"""
+    assert ai.NEGOTIATION_GIVE_UP_SECONDS == 10.0
+    item, rounds = _slow_gemini(monkeypatch, client, users, seconds=1.5, give_up=0.4)
+    t0 = time.monotonic()
+    r = _negotiate(client, users["bob"], item["id"], 4500)
+    waited = time.monotonic() - t0
+    n = r.json()
+    assert r.status_code == 200 and n["source"] == "fallback" and n["outcome"] == "agreed" and n["agreed_price"] == 4300
+    fixed = ai._fallback_messages(rounds, 4300)
+    assert [(x["buyer_message"], x["seller_message"]) for x in n["rounds"]] == [(m["buyer_message"], m["seller_message"]) for m in fixed]
+    assert 0.4 <= waited < 1.2  # 1.5 秒かかる Gemini(2 本)を待ち切っていない
+
+
+def test_negotiation_uses_gemini_lines_that_arrive_before_the_give_up(client, users, monkeypatch):
+    item, _ = _slow_gemini(monkeypatch, client, users, seconds=0.3, give_up=3.0)
+    n = _negotiate(client, users["bob"], item["id"], 4500).json()
+    assert n["source"] == "gemini" and n["rounds"][0]["buyer_message"] == "¥3,800でお願いできますか。" and n["agreed_price"] == 4300
 
 
 def test_fallback_messages_are_short_and_deterministic():
@@ -415,7 +459,7 @@ def test_gemini_lines_that_claim_a_move_without_one_are_not_used(monkeypatch):
     prompts = []
 
     def answer(seller):
-        monkeypatch.setattr(ai, "_ask_json", lambda prompt: prompts.append(prompt) or _gemini_answer(rounds, seller=seller))
+        monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: prompts.append(prompt) or _gemini_answer(rounds, seller=seller))
         return ai.negotiation_messages("本", rounds, "no_deal", None)
 
     messages, source = answer("もう少し歩み寄って、{s}円ではいかがでしょうか。")
@@ -433,7 +477,7 @@ def _answer_with(monkeypatch, rounds, agreed, buyer_lines, seller_lines, prompts
     """Gemini が、往復ごとにこのせりふを返したことにする({b} {s} は、その往復の買い手・売り手の金額)。"""
     got = {"rounds": [{"round": r["round"], "buyer_message": b.format(b=r["buyer_offer"]), "seller_message": s.format(s=r["seller_ask"])}
                       for r, b, s in zip(rounds, buyer_lines, seller_lines)]}
-    monkeypatch.setattr(ai, "_ask_json", lambda prompt: (prompts.append(prompt) if prompts is not None else None) or got)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: (prompts.append(prompt) if prompts is not None else None) or got)
     return ai.negotiation_messages("本", rounds, "agreed" if agreed else "no_deal", agreed)
 
 
@@ -564,7 +608,7 @@ def test_the_lines_gemini_wrote_in_production_pass_except_the_one_that_claimed_a
     def run(prod, agreed):
         rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, _, s, _) in enumerate(prod)]
         got = {"rounds": [{"round": i + 1, "buyer_message": buyer, "seller_message": seller} for i, (_, buyer, _, seller) in enumerate(prod)]}
-        monkeypatch.setattr(ai, "_ask_json", lambda prompt: got)
+        monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: got)
         return rounds, ai.negotiation_messages("Snap on TF-5", rounds, "agreed" if agreed else "no_deal", agreed)
 
     # 合意した交渉:8 本とも使う。金額の形と文の終わりだけがそろう
