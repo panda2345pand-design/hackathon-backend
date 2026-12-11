@@ -1,0 +1,263 @@
+"""AI ライブ競りの API(/auctions)のテスト。SQLite・AUTH_MODE=dev・Gemini なし(せりふは定型文)。"""
+import json
+from datetime import timedelta
+
+import pytest
+
+from app.db import SessionLocal
+from app.models.auction import Auction
+from app.models.entities import ACCEPTED, Offer
+from app.services import auctions as auctions_service
+from tests.conftest import auth
+
+ROOM = {"title": "ヴィンテージのカメラ", "description": "動作確認済みのフィルムカメラです。", "start_price": 3000,
+        "reserve_price": 3700, "duration_seconds": 90, "mode": "guest", "seed_demo_bots": False}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    auctions_service.reset_rate_limits()
+    yield
+    auctions_service.reset_rate_limits()
+
+
+def make_room(client, headers, **over):
+    r = client.post("/auctions", json={**ROOM, **over}, headers=headers)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def place(client, code, nickname, cap, persona="standard", note="", token=None, headers=None):
+    body = {"nickname": nickname, "cap": cap, "persona": persona, "note": note, "guest_token": token}
+    return client.post(f"/auctions/{code}/bids", json=body, headers=headers or {})
+
+
+def close(client, code, headers):
+    r = client.post(f"/auctions/{code}/close-now", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_create_with_demo_bots_and_list(client, users):
+    room = make_room(client, users["alice"], seed_demo_bots=True)
+    assert len(room["join_code"]) == 6 and room["join_code"].isdigit()
+    assert room["status"] == "open" and room["created_by_me"] is True and room["sales_pitch"]
+    assert "reserve_price" not in room
+    detail = client.get(f"/auctions/{room['join_code']}").json()
+    bots = detail["participants"]
+    assert [b["persona"] for b in bots] == ["butler", "osaka", "direct"] and all(b["is_demo_bot"] for b in bots)
+    assert [b["nickname"] for b in bots] == ["アキラ(執事)", "みさき(大阪)", "たかし(マニア)"]
+    assert detail["created_by_me"] is False and detail["result"] is None
+    listed = client.get("/auctions/active").json()["auctions"]
+    assert listed[0]["join_code"] == room["join_code"] and listed[0]["participant_count"] == 3
+    assert "reserve_price" not in listed[0]
+
+
+def test_demo_bots_alone_make_a_sale(client, users):
+    """人が 1 人も来なくても、仕込みの 3 人で競りが成立する(上限は最低落札価格の前後)。"""
+    room = make_room(client, users["alice"], seed_demo_bots=True)
+    result = close(client, room["join_code"], users["alice"])["result"]
+    assert result["outcome"] == "sold" and result["final_price"] >= ROOM["reserve_price"]
+    assert result["source"] == "fallback" and len(result["commentary"]) == 2
+    assert all(e["line"] for e in result["events"])
+
+
+def test_validation(client, users):
+    assert client.post("/auctions", json=ROOM).status_code == 401  # 作るのはログインが必要
+    r = client.post("/auctions", json={**ROOM, "reserve_price": 2000}, headers=users["alice"])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_reserve"
+    assert client.post("/auctions", json={**ROOM, "duration_seconds": 10}, headers=users["alice"]).status_code == 422
+    code = make_room(client, users["alice"])["join_code"]
+    assert place(client, code, "ふうた", 5050).status_code == 422  # 上限は 100 円単位だけ
+    r = place(client, code, "死ね", 5000)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "prohibited"
+    assert client.get("/auctions/000000x").status_code == 404
+
+
+def test_guest_bid_overwrite_and_close(client, users):
+    code = make_room(client, users["alice"])["join_code"]
+    r = place(client, code, "ふうた", 5000, persona="osaka", note="娘のクリスマスに!")
+    assert r.status_code == 200, r.text
+    me = r.json()
+    assert me["updated"] is False and me["cap"] == 5000 and me["persona"] == "osaka" and len(me["guest_token"]) >= 20
+    # 同じ合言葉なら上書き(新しい参加者にならない)
+    r2 = place(client, code, "ふうた", 8700, persona="osaka", token=me["guest_token"]).json()
+    assert r2["updated"] is True and r2["bid_id"] == me["bid_id"] and r2["guest_token"] == me["guest_token"]
+    other = place(client, code, "けんじ", 6200, persona="unknown").json()
+    assert other["persona"] == "standard"  # 4 種以外は standard
+    assert len(client.get(f"/auctions/{code}").json()["participants"]) == 2
+
+    detail = close(client, code, users["alice"])
+    assert detail["status"] == "closed" and detail["created_by_me"] is True and detail["closed_at"]
+    result = detail["result"]
+    assert result["winner_bid_id"] == me["bid_id"] and result["final_price"] == 6200
+    assert result["winner_persona"] == "osaka"
+    # 締切後は 409
+    r = place(client, code, "おそい人", 9000)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "auction_closed"
+    r = place(client, code, "ふうた", 9900, token=me["guest_token"])
+    assert r.status_code == 409
+
+
+def test_me_only_winner_won_with_saved_yen(client, users):
+    code = make_room(client, users["alice"])["join_code"]
+    win = place(client, code, "ふうた", 8700).json()
+    lose = place(client, code, "けんじ", 6200, persona="direct").json()
+    before = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": win["guest_token"]}).json()
+    assert before == {**before, "joined": True, "status": "open", "won": False, "my_cap": 8700, "final_price": None}
+    close(client, code, users["alice"])
+    w = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": win["guest_token"]}).json()
+    assert w["won"] is True and w["final_price"] == 6200 and w["saved_yen"] == 2500 and w["dropped_at_price"] is None
+    assert w["can_purchase"] is False  # guest はお金が動かない
+    lo = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": lose["guest_token"]}).json()
+    assert lo["won"] is False and lo["saved_yen"] is None and lo["dropped_at_price"] == 6200 and lo["my_cap"] == 6200
+    nobody = client.get(f"/auctions/{code}/me").json()
+    assert nobody["joined"] is False and nobody["status"] == "closed"
+    stranger = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": "x" * 32}).json()
+    assert stranger["joined"] is False
+
+
+def test_detail_never_leaks_caps_or_reserve(client, users):
+    """GET /auctions/{code} には、どの状態でも、誰の上限も最低落札価格も入らない。勝者の上限 8,700 は結果にも出ない。"""
+    code = make_room(client, users["alice"], reserve_price=3700)["join_code"]
+    place(client, code, "ふうた", 8700)
+    place(client, code, "けんじ", 6200)
+    place(client, code, "さくら", 4400)
+    for viewer in ({}, users["alice"], users["bob"]):
+        text = client.get(f"/auctions/{code}", headers=viewer).text
+        assert "8700" not in text and "6200" not in text and "4400" not in text and "3700" not in text
+        assert '"cap"' not in text and "reserve" not in text
+    closed = close(client, code, users["alice"])
+    text = json.dumps(closed, ensure_ascii=False)
+    assert "8700" not in text and "8,700" not in text and "3700" not in text and "reserve" not in text
+    assert '"cap"' not in text and '"my_cap"' not in text
+    assert all(set(p) == {"bid_id", "nickname", "persona", "note", "is_demo_bot", "joined_at"} for p in closed["participants"])
+    assert closed["result"]["final_price"] == 6200  # 2番目の上限(負けた人の上限は、時計が降りた価格として見える)
+
+
+def test_lazy_close_on_get_after_deadline(client, users, monkeypatch):
+    """締切を過ぎた最初の GET が締める(タイマー無し)。2 回目の GET は締め直さない。"""
+    code = make_room(client, users["alice"], duration_seconds=30)["join_code"]
+    place(client, code, "ふうた", 5000)
+    assert client.get(f"/auctions/{code}").json()["status"] == "open"
+    real_now = auctions_service._now
+    monkeypatch.setattr(auctions_service, "_now", lambda: real_now() + timedelta(seconds=31))
+    first = client.get(f"/auctions/{code}").json()
+    assert first["status"] == "closed" and first["result"]["outcome"] == "sold" and first["result"]["final_price"] == 3700
+    second = client.get(f"/auctions/{code}").json()
+    assert second["closed_at"] == first["closed_at"] and second["result"] == first["result"]
+
+
+def test_only_one_request_closes(client, users):
+    """open → closing の条件付き更新は、1 回目だけが通る(楽観ロック)。"""
+    code = make_room(client, users["alice"])["join_code"]
+    db = SessionLocal()
+    try:
+        a = db.query(Auction).filter_by(join_code=code).one()
+        now = auctions_service._now()
+        from app.repositories import auctions as repo
+        assert repo.claim_closing(db, a.id, now) is True
+        assert repo.claim_closing(db, a.id, now) is False
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_stuck_closing_recovers_with_fallback(client, users, monkeypatch):
+    """締め処理の途中で落ちて closing のまま 20 秒たった部屋は、次の GET が定型文で締め直す。"""
+    code = make_room(client, users["alice"])["join_code"]
+    place(client, code, "ふうた", 5000)
+    db = SessionLocal()
+    try:
+        a = db.query(Auction).filter_by(join_code=code).one()
+        a.status, a.closing_started_at = "closing", auctions_service._now()
+        a.entry_closes_at = auctions_service._now()
+        db.commit()
+    finally:
+        db.close()
+    assert client.get(f"/auctions/{code}").json()["status"] == "closing"  # まだ 20 秒たっていない
+    real_now = auctions_service._now
+    monkeypatch.setattr(auctions_service, "_now", lambda: real_now() + timedelta(seconds=21))
+    d = client.get(f"/auctions/{code}").json()
+    assert d["status"] == "closed" and d["result"]["source"] == "fallback" and d["result"]["outcome"] == "sold"
+
+
+def test_close_now_only_creator(client, users):
+    code = make_room(client, users["alice"])["join_code"]
+    r = client.post(f"/auctions/{code}/close-now", headers=users["bob"])
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "not_creator"
+    assert client.post(f"/auctions/{code}/close-now").status_code == 401
+
+
+def test_no_sale_when_all_below_reserve(client, users):
+    code = make_room(client, users["alice"])["join_code"]
+    t = place(client, code, "ふうた", 3500).json()["guest_token"]
+    result = close(client, code, users["alice"])["result"]
+    assert result["outcome"] == "no_sale" and result["winner_bid_id"] is None and result["final_price"] is None
+    assert result["events"][-1]["kind"] == "no_sale"
+    me = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": t}).json()
+    assert me["won"] is False and me["dropped_at_price"] == 3500
+
+
+def test_member_mode_win_creates_accepted_offer_and_purchase_uses_it(client, users, item):
+    """member の部屋で会員が落札すると、承諾済みの offers ができ、既存の購入がその落札額で通る。"""
+    room = make_room(client, users["alice"], item_id=item["id"], mode="member", start_price=3000, reserve_price=3500)
+    code = room["join_code"]
+    assert place(client, code, "ゲスト", 9000).status_code == 401  # member はログインが必要
+    r = place(client, code, "アリス", 9000, headers=users["alice"])
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "own_auction"
+    bob = place(client, code, "ボブ", 6000, headers=users["bob"]).json()
+    again = place(client, code, "ボブ", 6500, headers=users["bob"]).json()  # 会員は同じ人なら上書き
+    assert again["updated"] is True and again["bid_id"] == bob["bid_id"]
+    assert place(client, code, "キャロル", 4800, persona="butler", headers=users["carol"]).status_code == 200
+
+    result = close(client, code, users["alice"])["result"]
+    assert result["winner_bid_id"] == bob["bid_id"] and result["final_price"] == 4800
+    db = SessionLocal()
+    try:
+        offers = db.query(Offer).filter_by(item_id=item["id"]).all()
+        assert [(o.buyer.name, o.amount, o.status) for o in offers] == [("ボブ", 4800, ACCEPTED)]
+    finally:
+        db.close()
+    me = client.get(f"/auctions/{code}/me", headers=users["bob"]).json()
+    assert me["won"] is True and me["can_purchase"] is True and me["saved_yen"] == 1700 and me["item_id"] == item["id"]
+    order = client.post(f"/items/{item['id']}/purchase", headers=users["bob"])
+    assert order.status_code == 201 and order.json()["price"] == 4800
+    assert client.get(f"/auctions/{code}/me", headers=users["bob"]).json()["can_purchase"] is False  # 売れたあと
+
+
+def test_member_room_only_for_own_item(client, users, item):
+    r = client.post("/auctions", json={**ROOM, "item_id": item["id"], "mode": "member"}, headers=users["bob"])
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "not_seller"
+
+
+def test_guest_mode_does_not_create_offer(client, users, item):
+    code = make_room(client, users["alice"], item_id=item["id"])["join_code"]
+    place(client, code, "ボブ", 9000, headers=users["bob"])
+    assert close(client, code, users["alice"])["result"]["outcome"] == "sold"
+    db = SessionLocal()
+    try:
+        assert db.query(Offer).filter_by(item_id=item["id"]).count() == 0
+    finally:
+        db.close()
+
+
+def test_room_full_and_rate_limit(client, users, monkeypatch):
+    code = make_room(client, users["alice"])["join_code"]
+    monkeypatch.setattr(auctions_service, "MAX_PARTICIPANTS", 2)
+    assert place(client, code, "1人目", 4000).status_code == 200
+    assert place(client, code, "2人目", 4000).status_code == 200
+    r = place(client, code, "3人目", 4000)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "room_full"
+    auctions_service.reset_rate_limits()
+    for _ in range(auctions_service.RATE_LIMIT):
+        place(client, code, "連打", 4000)
+    r = place(client, code, "連打", 4000)
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "rate_limited"
+
+
+def test_short_guest_token_is_replaced(client, users):
+    """短い合言葉は当て推量で他人の入札を上書きできるので、受け取らずに新しく発行する。"""
+    code = make_room(client, users["alice"])["join_code"]
+    r = place(client, code, "ふうた", 4000, token="abc").json()
+    assert r["guest_token"] != "abc" and len(r["guest_token"]) >= 20

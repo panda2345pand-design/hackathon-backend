@@ -441,6 +441,67 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - `POST /ai/attention`(認証不要。入力 `{title, category, condition, brand?, price}`)は、いつも `{"available": false}` だけを返す。画面はこれを見て欄を出さない。
 - `GET /ai/info` の `ml.attention` は `{"available": false, "reason": "…載せていない理由…"}`。
 
+## AI ライブ競り(2026-12-12 追加。共通契約 spec_major_contract.md の 2 章)
+
+会場の全員がスマホで上限とキャラを 1 回入れるだけ → 締切後、大画面で AI 代理人が競り合い、上限の低い順に降りていく → 最後の 1 人が落札。
+コードは `app/routers/auctions.py` → `app/services/auctions.py`(締め処理)/ `auction_rule.py`(金額)/ `auction_ai.py`(せりふ)→ `app/repositories/auctions.py` → `app/models/auction.py`。
+テーブルは `auctions`・`auction_bids`(マイグレーション 0003。既存のテーブルには触らない)。
+
+### 決め方(ヴィックリー型 = 2 番目に高い上限で決まる)
+- 下限 = max(開始価格, 最低落札価格)。下限以上の上限が 0 件なら不成立(`no_sale`)。
+- 勝者 = 上限がいちばん高い人(同額なら先に入れた人。上書きしても入れた順番は変わらない)。
+- 落札額 = 2 人以上なら `min(勝者の上限, 100円単位に切り上げ(max(下限, 2番目に高い上限)))`、1 人なら `min(勝者の上限, 切り上げ(下限))`。
+- 上限は **100 円単位だけ**受け付ける(それ以外は 422)。こうすると切り上げても「上限を偽っても得をしない」が崩れない。
+  `tests/test_auction_rule.py::test_honesty_is_best_exhaustive` が ¥1,000〜¥5,000(500 円刻み)× 3 人 × 嘘の全通り × 開始・最低落札価格 4 組 = 78,732 組を総当たりし、嘘で得をする組が 0 件であることを確かめている。
+- キャラ(`persona`)は金額の計算に渡さない(せりふの口調だけ)。
+
+### 秘密
+- **勝者の上限はどこにも返さない**。負けた人の上限は、時計が降りた価格(`events[].price`・`second_highest_cap`)として見える(競りの性質上、隠せない)。
+  同額で決着したときだけは、落札額 = 勝者の上限になる(規則の性質)。
+- **最低落札価格(`reserve_price`)はどの出力にも入れない**(作った本人にも返さない)。
+- 上限(`cap`)を返すのは、入れた本人への `POST …/bids` と `GET …/me` だけ。
+- ゲストの合言葉(`guest_token`)は SHA-256 の値だけを DB に保存する。20 文字未満の合言葉が送られてきたら使わずに新しく発行する。
+
+### `POST /auctions`(認証必須)→ 201
+入力 `{item_id?, title(1..80), description?(0..400), image_url?, start_price, reserve_price, duration_seconds(30..300, 既定 90), mode("guest"|"member", 既定 guest), seed_demo_bots(既定 false)}`
+- `reserve_price < start_price` は 422 `invalid_reserve`。商品名・説明に禁止語があれば 422 `prohibited`
+- `item_id` を付けるときは、自分が出品した売れていない商品だけ(他人の商品は 403 `not_seller`、売り切れは 409 `sold`)。`ai_market_price` はその商品の価格予測(無ければ null)
+- `seed_demo_bots: true` で仕込みの AI 代理人 3 人(`アキラ(執事)`/`みさき(大阪)`/`たかし(マニア)`)が入る。上限は最低落札価格の 0.85〜1.35 倍に乱数でばらす(100 円単位)
+- `sales_pitch` は Gemini(6 秒であきらめて定型文)
+- 返り値:`{id, join_code(6桁), title, image_url, start_price, ai_market_price, sales_pitch, mode, status, entry_closes_at, server_now, created_by_me}`
+
+### `GET /auctions/active`(認証なし)
+`{"auctions": [{join_code, title, image_url, start_price, mode, status, participant_count, entry_closes_at, server_now}]}`。
+開催中(締切の近い順)を先に、次に締めた部屋の新しい順で最大 10 件。
+
+### `GET /auctions/{join_code}`(認証なし。付ければ `created_by_me` が決まる)
+共通契約 2-3 の形。`participants[]` は `{bid_id, nickname, persona, note, is_demo_bot, joined_at}`(上限は無い)。`status != "closed"` のとき `result` は null。
+- **締め処理は遅延評価**:締切を過ぎて `open` のままなら、この GET(か `/me`・`/close-now`)が締める。
+  `UPDATE auctions SET status='closing' WHERE id=… AND status='open'` が通った 1 リクエストだけが計算する(同時に何人来ても 1 回)。
+  Gemini を待つ間(最大 6 秒)にほかの人が GET すると `status: "closing"`(`result: null`)が返るので、画面は少し待って読み直す。
+  `closing` のまま 20 秒たったら(締めていたリクエストが落ちた)、次の GET が定型文で締め直す。
+- `result.events[].kind`:`drop`(降りた。上限の低い順)/`final_duel`(残り 2 人になった)/`sold`(落札)/`no_sale`(不成立。最後の 1 件)。
+  `at_ms` は演出の時刻(開始価格から落札額まで 14〜18 秒)。`line` はキャラの口調のせりふ(Gemini。だめなら定型文)
+- `result.commentary` は実況 2 行。`result.source` は `gemini | fallback`(せりふの出どころ。金額は関係ない)
+- Gemini の返事は、知らない金額(3 桁以上の数字で、画面に出ている価格以外)・長すぎ・禁止語が 1 つでもあれば全部捨てて定型文にする
+
+### `POST /auctions/{join_code}/bids`(guest は認証なし、member は認証必須)
+入力 `{nickname(1..20), cap(100円単位), persona?, note?(0..60), guest_token?}` → 200 `{bid_id, guest_token, nickname, persona, cap, updated}`
+- 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。4 種以外の `persona` は `standard`
+- 締切後は 409 `auction_closed`。満員(60 人。仕込みの 3 人を含む)は 409 `room_full`。禁止語・悪口は 422 `prohibited`
+- 同じ IP から 1 分 15 回まで(超えると 429 `rate_limited`。IP は `X-Forwarded-For` の最後の値)
+- member:未ログインは 401、部屋を作った本人は 403 `own_auction`
+
+### `GET /auctions/{join_code}/me`(ヘッダー `X-Auction-Token: <guest_token>` か、会員の Authorization)
+`{joined, bid_id, nickname, persona, my_cap, status, won, final_price, saved_yen, dropped_at_price, can_purchase, item_id}`
+- `saved_yen` = 自分の上限 − 落札額(勝者だけ)。`dropped_at_price` は降りた価格(負けた人だけ)
+- 入札していなければ `{"joined": false, "status": …}`
+- `can_purchase`:member の部屋で落札し、商品がまだ売れていないとき true。締めたときに **承諾済みの offers(落札額)** を作ってあるので、
+  既存の `POST /items/{id}/purchase` がそのまま落札額で通る(guest の部屋ではお金は動かず、offers も作らない)
+
+### `POST /auctions/{join_code}/close-now`(認証必須・部屋を作った本人だけ)
+締切を今にして締め、`GET /auctions/{join_code}` と同じ形を返す。ほかの人は 403 `not_creator`。
+
 ## 決まり
 - 購入価格はサーバーが決める:購入者に accepted の Offer があればその amount、なければ item.price。
 - ID(UUID)・created_at はサーバーのモデル生成関数が作る。クライアントから受け取らない。

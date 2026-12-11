@@ -1,0 +1,115 @@
+"""AI ライブ競りの規則(純粋な関数。DB にも Gemini にも触らない)。
+
+決め方 = ヴィックリー型(2番目に高い上限で決まる)を、上がっていく時計(ジャパニーズオークション)として見せる:
+- 参加者は「ここまでなら出す」上限を1回だけ入れる(あとから上書きは可)。
+- 価格は開始価格から上がっていき、上限を超えた人から順に降りる(drop)。最後の1人が落札する。
+- 落札額 = 2番目に高い上限(と、開始価格・最低落札価格の高いほう)を 100 円単位に切り上げた額。ただし勝者の上限は超えない。
+- 最低落札価格(reserve_price)以上の上限が1つも無ければ不成立(no_sale)。
+
+なぜこの規則か:落札額が自分の上限では決まらない(勝つか負けるかだけが決まる)ので、上限を偽っても得をしない
+= 正直に「本当に出してもいい額」を入れるのがいちばん得(耐戦略性)。tests/test_auction_rule.py で全組み合わせを総当たりして確かめている。
+100 円単位に切り上げても規則が崩れないよう、上限は 100 円単位でしか受け付けない(app/schemas/auction.py)。
+そうすると「勝者の上限 ≥ 切り上げた額」がいつも成り立ち、min(勝者の上限, …) は実際には効かない(念のための安全柵)。
+
+秘密:勝者の上限(cap)は返り値のどこにも入れない。負けた人の上限は、時計がそこで降りた価格として見える(競りの性質上、隠せない)。
+キャラ(persona)は金額の計算に使わない(せりふの口調にだけ使う)。
+"""
+from dataclasses import dataclass
+from datetime import datetime
+
+SOLD, NO_SALE = "sold", "no_sale"
+DROP, FINAL_DUEL, SOLD_EVENT, NO_SALE_EVENT = "drop", "final_duel", "sold", "no_sale"
+
+# 演出の長さ(ミリ秒)。開始価格から落札額まで 14〜18 秒で駆け上がる(降りる人が多いほど少し長く)
+MIN_SHOW_MS, MAX_SHOW_MS, PER_DROP_MS = 14_000, 18_000, 700
+FIRST_MS, LAST_GAP_MS, MIN_GAP_MS = 1_000, 1_500, 400
+
+RULE_SUMMARY = "2番目に高い上限をもとに決めるヴィックリー規則(勝者の上限は非公開・正直な入力が最適)"
+
+
+@dataclass(frozen=True)
+class Bid:
+    bid_id: str
+    nickname: str
+    persona: str
+    cap: int
+    created_at: datetime | int  # 同額のときの順番(早い人が勝つ)。テストでは整数でもよい
+
+
+def ceil100(x: int) -> int:
+    return -(-x // 100) * 100
+
+
+def _ranked(bids: list[Bid]) -> list[Bid]:
+    """上限の高い順。同額は先に入れた人が先。"""
+    return sorted(bids, key=lambda b: (-b.cap, b.created_at, b.bid_id))
+
+
+def price_for(bids: list[Bid], start_price: int, reserve_price: int) -> tuple[Bid | None, int | None, int | None]:
+    """(勝者, 落札額, 2番目に高い上限)。不成立なら (None, None, 2番目)。金額の決め方だけ(演出なし)。総当たりの証明もこれを使う。"""
+    floor = max(start_price, reserve_price)
+    ranked = _ranked(bids)
+    second = ranked[1].cap if len(ranked) >= 2 else None
+    if not ranked or ranked[0].cap < floor:
+        return None, None, second
+    winner = ranked[0]
+    base = max(floor, second) if second is not None else floor
+    return winner, min(winner.cap, ceil100(base)), second
+
+
+def _times(prices: list[int], start_price: int, top_price: int, total_ms: int) -> list[int]:
+    """価格 → 時刻(ミリ秒)。開始価格で FIRST_MS、top_price で total_ms - LAST_GAP_MS になる直線。
+    同じ価格が並んでも見分けられるよう、前の出来事から MIN_GAP_MS 以上あける。"""
+    end = total_ms - LAST_GAP_MS
+    span = max(1, top_price - start_price)
+    gap = min(MIN_GAP_MS, (total_ms - FIRST_MS) // max(1, len(prices)))  # 60 人が同じ価格で降りても、演出が長くなりすぎない
+    out, last = [], 0
+    for p in prices:
+        t = FIRST_MS + (max(0, p - start_price) * (end - FIRST_MS)) // span
+        t = max(t, last + gap)
+        out.append(t)
+        last = t
+    return out
+
+
+def _event(at_ms: int, price: int, kind: str, bid: Bid | None) -> dict:
+    return {"at_ms": at_ms, "price": price, "kind": kind, "bid_id": bid.bid_id if bid else None,
+            "nickname": bid.nickname if bid else None, "persona": bid.persona if bid else None, "line": None}
+
+
+def run(bids: list[Bid], start_price: int, reserve_price: int) -> dict:
+    """競りを締める。返り値は画面にそのまま出してよい値だけ(勝者の上限・最低落札価格は入れない)。"""
+    winner, final_price, second = price_for(bids, start_price, reserve_price)
+    ranked = _ranked(bids)
+    losers = list(reversed(ranked[1:] if winner else ranked))  # 上限の低い順に降りる
+    total_ms = min(MAX_SHOW_MS, max(MIN_SHOW_MS, MIN_SHOW_MS + PER_DROP_MS * max(0, len(losers) - 2)))
+    # 降りる価格 = その人の上限(開始価格より低い上限は、開始と同時に降りる)。負けた人の上限は落札額以下なので、時計の範囲に収まる
+    drop_prices = [max(start_price, b.cap) for b in losers]
+    top = final_price if winner else max(drop_prices or [start_price])
+    marks: list[tuple[int, str, Bid | None]] = []
+    for i, (b, p) in enumerate(zip(losers, drop_prices)):
+        remaining = len(ranked) - i  # この人が降りる直前に残っている人数
+        if winner and remaining == 2:
+            marks.append((marks[-1][0] if marks else start_price, FINAL_DUEL, None))
+        marks.append((p, DROP, b))
+    marks.append((top, SOLD_EVENT if winner else NO_SALE_EVENT, winner))
+    times = _times([p for p, _, _ in marks], start_price, top, total_ms)
+    events = [_event(t, p, kind, b) for t, (p, kind, b) in zip(times, marks)]
+    return {
+        "outcome": SOLD if winner else NO_SALE,
+        "winner_bid_id": winner.bid_id if winner else None,
+        "winner_nickname": winner.nickname if winner else None,
+        "winner_persona": winner.persona if winner else None,
+        "final_price": final_price,
+        "second_highest_cap": second,
+        "start_price": start_price,
+        "total_bidders": len(bids),
+        "rule_summary": RULE_SUMMARY,
+        "events": events,
+    }
+
+
+def utility(true_cap: int, me: str, bids: list[Bid], start_price: int, reserve_price: int) -> int:
+    """自分の得 = 本当の上限 − 支払額(勝ったとき)。負けたら 0。耐戦略性の総当たりで使う。"""
+    winner, price, _ = price_for(bids, start_price, reserve_price)
+    return true_cap - price if winner and winner.bid_id == me else 0

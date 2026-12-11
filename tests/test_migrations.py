@@ -10,8 +10,9 @@ from app.config import settings
 from app.db import Base
 from app.db_migrate import BASELINE_TABLES, ROOT, _config, run_migrations
 
-HEAD = "0002"  # いちばん新しいマイグレーション。足したらここも変える
+HEAD = "0003"  # いちばん新しいマイグレーション。足したらここも変える
 NEW_TABLES_0002 = {"images", "negotiations", "notifications"}
+NEW_TABLES_0003 = {"auctions", "auction_bids"}
 
 
 @pytest.fixture()
@@ -81,7 +82,7 @@ def test_existing_db_is_stamped_then_upgraded(tmp_engine):
     for t in BASELINE_TABLES - {"items"}:  # 0002 が触らないテーブルは、そのまま
         assert after[t] == before[t], t
     assert set(after["items"]["columns"]) - set(before["items"]["columns"]) == {"min_price", "image_ai_generated"}
-    assert set(after) - set(before) == NEW_TABLES_0002
+    assert set(after) - set(before) == NEW_TABLES_0002 | NEW_TABLES_0003  # 0003 は新しいテーブルだけ(既存のテーブルに触らない)
     with tmp_engine.connect() as c:
         assert c.execute(text("SELECT name FROM users")).scalar() == "アリス"
         # 前からあった商品:最低価格は未設定(NULL)、AI 生成の印は false(NOT NULL の列に既定値が入る)
@@ -157,7 +158,7 @@ def test_migrations_match_models(tmp_engine, tmp_path):
     Base.metadata.create_all(by_models)
     migrated, modeled = _shape(tmp_engine), _shape(by_models)
     by_models.dispose()
-    assert set(migrated) == set(modeled) == set(Base.metadata.tables) == BASELINE_TABLES | NEW_TABLES_0002
+    assert set(migrated) == set(modeled) == set(Base.metadata.tables) == BASELINE_TABLES | NEW_TABLES_0002 | NEW_TABLES_0003
     for t in modeled:
         assert set(migrated[t]["columns"]) == set(modeled[t]["columns"]) == {c.name for c in Base.metadata.tables[t].columns}, t
         assert migrated[t] == modeled[t], t
