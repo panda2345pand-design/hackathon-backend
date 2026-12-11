@@ -420,19 +420,23 @@ def fixed_negotiation_messages(rounds: list[dict], agreed_price: int | None) -> 
     return _fallback_messages(rounds, agreed_price)
 
 
-def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_price: int | None) -> tuple[list[dict], str]:
-    """AI 同士の価格交渉の、各往復のせりふを書く。返り値は ([{"buyer_message", "seller_message"}, ...], "gemini" | "fallback")。
+# せりふを書く Gemini に渡す項目の名前(画面の「Gemini に渡すもの・渡さないもの」に、そのまま出る)。
+# プロンプトの材料は、_negotiation_material() がこの名前を付けて作る。材料を足したら、名前もここに足す
+# (足し忘れると tests/test_auto_negotiation.py の test_ai_inputs_list_is_what_the_prompt_is_made_of が落ちる)
+GIVEN_TITLE = "商品名"
+GIVEN_OFFERS = "各往復の提示額"
+GIVEN_MOVED = "前の往復から金額を動かしたか(動かせない場合も)"
+GIVEN_RESULT = "結果(合意額か、不成立か)"
+# 渡さない項目。negotiation_messages() は、この 2 つを引数で受け取らない。
+# 意味するのは「限度額としては渡していない」まで。Gemini は提示額と「動けない」の印を受け取るので、限度額を推測できる可能性はある
+# (画面にも「知らない」「聞き出されても答えられない」とは書かない。2026-12-09 のレビュー)
+NEGOTIATION_WITHHELD = ("売り手の最低価格", "買い手の上限")
 
-    - 金額と結果は規則(negotiation_rule)で決まっている。Gemini はそれを言葉にするだけ。
-    - Gemini を呼ぶのは、会話全体で 1 回(往復ごとに呼ぶと 4 倍の時間と料金がかかり、前後のせりふもつながらない)。
-    - Gemini に渡すのは、商品名と各往復の金額、それぞれの AI が前の往復から金額を動かしたかどうかだけ。売り手の最低価格・買い手の上限を
-      「限度額」としては渡さない(渡していない言葉は、せりふに出てこない)。
-    - 不成立で終わる最後の往復の売り手のせりふだけは、Gemini に書かせず、いつも決まった文(_decline_line)にする。source が "gemini" でも同じ。
-      交渉を終える文は「◯◯円まで下げられますが」のように限界を言いやすく(2026-12-09 の本番でそう言った)、言う中身は金額と見送ることだけで
-      決まっているので、Gemini に任せる意味が無い。
-    - 金額の書き方(¥6,500)と文の終わり(。)は、Gemini に指示したうえで、返事もそろえ直す(_tidy)。
-    - Gemini を待つのは NEGOTIATION_GIVE_UP_SECONDS(10 秒)まで。過ぎたら定型のせりふにする(source は "fallback"。金額と結果は同じ)。
-    """
+
+def _negotiation_material(title: str, rounds: list[dict], agreed_price: int | None) -> list[tuple[tuple[str, ...], str]]:
+    """Gemini に渡す材料。(項目の名前, プロンプトに入れる文)を、プロンプトに並べる順で返す。プロンプトの材料は、これで全部
+    (ほかの部分は書き方の指示。指示の中の金額は、ここにある提示額から作る)。
+    各往復の行は、提示額と「前の往復から動かしたか」を 1 行に書くので、名前を 2 つ付ける。"""
     lines = []
     for i, (r, (buyer_moved, seller_moved)) in enumerate(zip(rounds, _moved(rounds))):
         first = r is rounds[0]
@@ -441,6 +445,34 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
         seller_note = "" if first else "(前の往復より下げた)" if seller_moved else "(前の往復と同じ)"
         lines.append(f"{r['round']}往復目: 買い手の提示 ¥{r['buyer_offer']:,}{buyer_note} / 売り手の提示 ¥{r['seller_ask']:,}{seller_note}")
     ending = f"{len(rounds)}往復目に ¥{agreed_price:,}で合意" if agreed_price is not None else "合意できずに終了"
+    return [((GIVEN_TITLE,), f"商品: {title}"),
+            ((GIVEN_OFFERS, GIVEN_MOVED), "\n".join(lines)),
+            ((GIVEN_RESULT,), f"結果: {ending}")]
+
+
+def negotiation_inputs() -> dict:
+    """せりふを書く Gemini に渡す項目と、渡さない項目の名前(交渉の結果といっしょに返して、画面に出す)。
+    入れるのは項目の名前だけ。金額(最低価格・上限・提示額)は入れないので、だれに返しても同じ内容になる。
+    渡す項目は、プロンプトを作る所(_negotiation_material)が使っている名前そのもの。画面に決め打ちで書くと、
+    プロンプトを変えたときに画面が嘘になるので、ここから返す。"""
+    return {"given": [GIVEN_TITLE, GIVEN_OFFERS, GIVEN_MOVED, GIVEN_RESULT], "withheld": list(NEGOTIATION_WITHHELD)}
+
+
+def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_price: int | None) -> tuple[list[dict], str]:
+    """AI 同士の価格交渉の、各往復のせりふを書く。返り値は ([{"buyer_message", "seller_message"}, ...], "gemini" | "fallback")。
+
+    - 金額と結果は規則(negotiation_rule)で決まっている。Gemini はそれを言葉にするだけ。
+    - Gemini を呼ぶのは、会話全体で 1 回(往復ごとに呼ぶと 4 倍の時間と料金がかかり、前後のせりふもつながらない)。
+    - Gemini に渡すのは、商品名と各往復の金額、それぞれの AI が前の往復から金額を動かしたかどうか、結果だけ(_negotiation_material)。
+      売り手の最低価格・買い手の上限を「限度額」としては渡さない(渡していない言葉は、せりふに出てこない)。
+      渡す項目の名前は、交渉の結果といっしょに画面へ返す(negotiation_inputs)。
+    - 不成立で終わる最後の往復の売り手のせりふだけは、Gemini に書かせず、いつも決まった文(_decline_line)にする。source が "gemini" でも同じ。
+      交渉を終える文は「◯◯円まで下げられますが」のように限界を言いやすく(2026-12-09 の本番でそう言った)、言う中身は金額と見送ることだけで
+      決まっているので、Gemini に任せる意味が無い。
+    - 金額の書き方(¥6,500)と文の終わり(。)は、Gemini に指示したうえで、返事もそろえ直す(_tidy)。
+    - Gemini を待つのは NEGOTIATION_GIVE_UP_SECONDS(10 秒)まで。過ぎたら定型のせりふにする(source は "fallback"。金額と結果は同じ)。
+    """
+    material = _negotiation_material(title, rounds, agreed_price)
     # 合意した往復は、買い手の提示と売り手の提示が同じ金額(規則がそう記録する):買い手が合意額を出し、売り手が受ける
     accepts = ("最後の往復は、買い手が出した金額を売り手がそのまま受ける流れにする(売り手は同じ金額を「提案」し直さず、その金額でお譲りすると答える)。"
                if agreed_price is not None and rounds[-1]["buyer_offer"] == rounds[-1]["seller_ask"] else "")
@@ -449,7 +481,7 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
     data = _ask_json(
         "あなたは、フリマアプリで買い手のAIと売り手のAIが価格交渉をする会話の、せりふを書く係です。"
         "金額と結果はすでに決まっていて、変えてはいけません。\n"
-        f"商品: {title}\n" + "\n".join(lines) + f"\n結果: {ending}\n"
+        + "\n".join(text for _, text in material) + "\n"
         "各往復について、buyer_message(買い手のAIのせりふ)と seller_message(売り手のAIのせりふ)を日本語で書いてください。\n"
         f"条件:丁寧で短く、それぞれ{MESSAGE_CHARS}字以内。buyer_message にはその往復の買い手の提示額を、"
         "seller_message にはその往復の売り手の提示額を必ず入れる。"

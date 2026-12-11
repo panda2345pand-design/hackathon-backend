@@ -1,5 +1,6 @@
 """AI 同士の価格交渉のテスト:最低価格の設定と非公開、交渉 → 合意額での購入、回数の上限、せりふ(Gemini / 定型文)。"""
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -96,7 +97,7 @@ def test_agreed_then_purchase_at_agreed_price(client, users):
     # 返り値の項目はこれで全部。買い手の得(上限 − 合意額)は、画面が max_price と agreed_price から出す。
     # 2 人の得の合計(上限 − 最低価格)や分け方の割合は入れない(上限を知っている買い手が、最低価格を引き算で出せる)
     assert set(n) == {"id", "item_id", "outcome", "agreed_price", "list_price", "max_price", "rounds", "offer_id", "source", "rule",
-                      "created_at", "buyer"}
+                      "ai_inputs", "created_at", "buyer"}
     assert set(n["rounds"][0]) == {"round", "buyer_offer", "buyer_message", "seller_ask", "seller_message"}
 
     # 合意と同時に、承諾済みの交渉(offers)が合意額で作られている
@@ -720,3 +721,85 @@ def test_seller_never_claims_a_limit_and_never_reveals_what_it_would_have_asked(
             early += len(rounds) < 4
             held_then_lower += len(asks) > 2 and asks[-2] == asks[-3] and asks[-1] < asks[-2]
     assert held_then_lower > 20 and early > 50  # 同じ金額をくり返したあと最後に下げる合意・途中の往復での合意は、実際に起きる組で確かめている
+
+
+# ---------- Gemini に渡す項目の一覧(画面の「Gemini に渡すもの・渡さないもの」) ----------
+def _prompt_of(monkeypatch, title, rounds, agreed_price) -> str:
+    """negotiation_messages() が Gemini に送るプロンプトをそのまま取る(Gemini は呼ばない)。"""
+    prompts = []
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: prompts.append(prompt))
+    ai.negotiation_messages(title, rounds, "agreed" if agreed_price is not None else "no_deal", agreed_price)
+    assert len(prompts) == 1
+    return prompts[0]
+
+
+def _yen_in(text: str) -> set[int]:
+    return {int(m.replace(",", "")) for m in re.findall(r"¥([0-9][0-9,]*)", text)}
+
+
+def test_ai_inputs_list_is_what_the_prompt_is_made_of(monkeypatch):
+    """画面に返す「渡す項目」の一覧 = プロンプトの材料に付けた名前。材料の文は、どれもプロンプトにそのまま入っている。
+    材料を足して名前を足し忘れる・名前だけ足す、のどちらでも落ちる。"""
+    inputs = ai.negotiation_inputs()
+    assert set(inputs) == {"given", "withheld"}
+    for title, rounds, agreed in [("青いマグカップ", ROUNDS, 4300), ("折りたたみ自転車", NO_DEAL, None), ("ランニングシューズ", HELD, 1300)]:
+        material = ai._negotiation_material(title, rounds, agreed)
+        assert [name for names, _ in material for name in names] == inputs["given"]
+        prompt = _prompt_of(monkeypatch, title, rounds, agreed)
+        assert all(text and text in prompt for _, text in material)
+        # 材料の中身:商品名、各往復の 2 つの提示額、結果
+        texts = dict((names[0], text) for names, text in material)
+        assert title in texts[ai.GIVEN_TITLE]
+        assert _yen_in(texts[ai.GIVEN_OFFERS]) == {r[k] for r in rounds for k in ("buyer_offer", "seller_ask")}
+        assert (f"¥{agreed:,}" in texts[ai.GIVEN_RESULT]) if agreed is not None else ("合意できず" in texts[ai.GIVEN_RESULT])
+        # 材料を取りのぞいた残り(書き方の指示)に、商品名は残らない。残る金額は、提示額から作った書き方の見本と、見送りの決まり文句だけ
+        rest = prompt
+        for _, text in material:
+            rest = rest.replace(text, "")
+        assert title not in rest
+        assert _yen_in(rest) <= {rounds[0]["buyer_offer"], rounds[-1]["seller_ask"]}
+
+
+def test_limits_reach_neither_the_prompt_nor_the_ai_inputs_list(client, users, monkeypatch):
+    """売り手の最低価格・買い手の上限は、プロンプトにも、返り値の一覧(ai_inputs)にも入らない。
+    プロンプトに出てくる金額は、やりとりに出ている提示額(買い手と出品者の両方に見える金額)だけ。
+    合意額がたまたま限度額と同じ金額になることはある(その金額が限度額だとは、Gemini に伝えない)ので、
+    「限度額の数字が無い」ではなく「提示額のほかに金額が無い・限度額という言葉が無い」で確かめる。"""
+    import inspect
+    # せりふを書く関数は、最低価格も上限も引数で受け取らない(確かめているのは「限度額としては渡していない」まで。
+    # 提示額と「動けない」の印から Gemini が推測できる可能性は残る)
+    assert list(inspect.signature(ai.negotiation_messages).parameters) == ["title", "rounds", "outcome", "agreed_price"]
+
+    calls = []
+    real = ai.negotiation_messages
+
+    def spy(title, rounds, outcome, agreed_price):
+        calls.append([dict(r) for r in rounds])
+        return real(title, rounds, outcome, agreed_price)
+
+    prompts = []
+    # 端数のある最低価格・上限(提示額は 100 円きざみなので、提示額と重なりにくい金額)で、合意と不成立を何度か流す
+    cases = [(5000, 4130, 4570), (5000, 4130, 4570), (5000, 4130, 3970), (8000, 6210, 7340), (8000, 7450, 6890), (3000, 2110, 2890)]
+    for price, floor, ceiling in cases:
+        item = _create(client, users, price=price, min_price=floor)  # 出品時の禁止物チェックも Gemini を使うので、出品してから差し替える
+        monkeypatch.setattr(ai, "negotiation_messages", spy)
+        monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: prompts.append(prompt))
+        r = _negotiate(client, users["bob"], item["id"], ceiling)
+        monkeypatch.undo()
+        assert r.status_code == 200, r.text
+        n, prompt, rounds = r.json(), prompts[-1], calls[-1]
+        assert all(set(x) == {"round", "buyer_offer", "seller_ask"} for x in rounds)  # 規則が渡すのは、往復の番号と 2 つの提示額だけ
+        shown = {x[k] for x in rounds for k in ("buyer_offer", "seller_ask")}
+        assert _yen_in(prompt) <= shown, (price, floor, ceiling)
+        for limit in (floor, ceiling):
+            if limit not in shown:  # 提示額と同じ金額でなければ、数字そのものがどこにも無い
+                assert str(limit) not in prompt and f"{limit:,}" not in prompt
+        assert "最低価格" not in prompt and "上限" not in prompt and "min_price" not in prompt and "max_price" not in prompt
+
+        # 返り値の一覧は、項目の名前だけ(数字が 1 つも無い)。買い手が読んでも出品者が読んでも同じ
+        assert n["ai_inputs"] == ai.negotiation_inputs()
+        assert not re.search(r"[0-9０-９]", json.dumps(n["ai_inputs"], ensure_ascii=False))
+        seen_by_seller = client.get(f"/items/{item['id']}/negotiations", headers=users["alice"]).json()["negotiations"][0]
+        assert seen_by_seller["ai_inputs"] == n["ai_inputs"] and seen_by_seller["max_price"] is None
+    assert len(prompts) == len(cases)
+    assert ai.negotiation_inputs()["withheld"] == ["売り手の最低価格", "買い手の上限"]
