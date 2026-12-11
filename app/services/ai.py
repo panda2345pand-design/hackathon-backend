@@ -79,7 +79,12 @@ NEGOTIATION_GIVE_UP_SECONDS = 10.0
 # なぜ:出品者は「出品する」を押して待っている。2026-12-12 の本物の Gemini での確認で、審査が 28 秒返らず、出品ボタンが 30 秒回った。
 # 禁止物のキーワードの規則は Gemini より前に必ず通るので、あきらめても規則の審査は残る
 CHECK_GIVE_UP_SECONDS = 8.0
-_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini")
+# 呼び出しのスレッドの上限。あきらめた呼び出しも、Gemini が返すまでスレッドを1本ずつ持ったままになる(打ち切れない)。
+# 1回あきらめると 2本(3秒で出す2本目もふくむ)残るので、8本だと遅い回が4回重なっただけで全部埋まり、
+# そのあいだは交渉・店員・競り・査定が Gemini に1本も送れずに定型文になっていた(最終 BE レビュー 5-3)。
+# スレッドは返事を待つだけで軽いので 32 本にする(遅い回が16回重なるまで埋まらない)
+GEMINI_MAX_WORKERS = 32
+_pool = ThreadPoolExecutor(max_workers=GEMINI_MAX_WORKERS, thread_name_prefix="gemini")
 
 
 def _ask_json(prompt, give_up: float | None = None) -> dict | None:
@@ -242,7 +247,9 @@ def check(title: str, description: str, category: str) -> dict:
         '出力は JSON: {"ok": true または false, "reason": "日本語で1文"}', give_up=CHECK_GIVE_UP_SECONDS)
     if data and isinstance(data.get("ok"), bool):
         return {"ok": data["ok"], "reason": str(data.get("reason") or ""), "source": "gemini"}
-    return {"ok": True, "reason": "キーワードの規則では問題は見つかりませんでした(AI の確認は未接続)", "source": "fallback"}
+    # つながっていて遅かった・失敗しただけのときに「未接続」と出していた(最終 BE レビュー 5-10)
+    why = "時間内に終わりませんでした" if _gemini() else "未接続"
+    return {"ok": True, "reason": f"キーワードの規則では問題は見つかりませんでした(AI の確認は{why})", "source": "fallback"}
 
 
 # ---------- 3. 価格交渉の手伝い ----------

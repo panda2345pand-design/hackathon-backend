@@ -53,3 +53,11 @@ def test_slow_check_does_not_hold_the_listing(client, users, monkeypatch):
     r = client.post("/items", json={**ITEM, "title": "スーパーコピー 財布"}, headers=users["alice"])
     assert r.status_code == 422 and "prohibited" in r.text, r.text
 
+
+
+def test_fallback_reason_says_timeout_when_connected(monkeypatch):
+    """最終 BE レビュー 5-10:つながっていて間に合わなかっただけなら「未接続」とは言わない。"""
+    _slow_gemini(monkeypatch, 2.0)
+    assert "時間内に終わりませんでした" in ai.check("無印良品 マグ", "保温マグです", "Home")["reason"]
+    monkeypatch.setattr(ai, "_gemini", lambda: None)
+    assert "未接続" in ai.check("無印良品 マグ", "保温マグです", "Home")["reason"]

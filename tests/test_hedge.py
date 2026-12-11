@@ -89,3 +89,30 @@ def test_only_the_negotiation_lines_use_the_short_give_up(monkeypatch):
     rounds = [{"round": 1, "buyer_offer": 3900, "seller_ask": 4800}, {"round": 2, "buyer_offer": 4300, "seller_ask": 4300}]
     assert ai.negotiation_messages("本", rounds, "agreed", 4300)[1] == "fallback"
     assert seen[5:] == [{"give_up": 10.0}]
+
+
+# ---------- あきらめた呼び出しがスレッドを埋めても、ほかの機能は Gemini を使える(最終 BE レビュー 5-3) ----------
+def test_abandoned_slow_calls_do_not_starve_other_features(monkeypatch):
+    """遅い審査を 4 回あきらめても(1回 2本、計 8本がスレッドに残る)、次の呼び出しは Gemini の答えを使える。
+    上限が 8 本のときは、ここで Gemini に1本も送れずに None(定型文)になっていた。"""
+    import threading
+    release = threading.Event()
+    sent = []
+
+    def generate(prompt):
+        sent.append(prompt)
+        if prompt == "slow":
+            release.wait(10)  # 返らない Gemini(テストの終わりに放す)
+        return SimpleNamespace(text='{"ok": "%s"}' % prompt)
+
+    monkeypatch.setattr(ai, "_gemini", lambda: object())
+    monkeypatch.setattr(ai, "_generate", generate)
+    monkeypatch.setattr(ai, "HEDGE_AFTER_SECONDS", 0.05)
+    try:
+        for _ in range(4):
+            assert ai._ask_json("slow", give_up=0.15) is None
+        assert sent.count("slow") == 8  # 4回 × 2本がスレッドに残っている
+        assert ai._ask_json("fast", give_up=1.0) == {"ok": "fast"}
+        assert ai.GEMINI_MAX_WORKERS >= 32
+    finally:
+        release.set()
