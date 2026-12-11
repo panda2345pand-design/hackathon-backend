@@ -111,7 +111,7 @@ def test_min_price_reaches_neither_the_prompt_nor_the_reply(client, users, monke
 
     def fake_ask(prompt, **kw):
         prompts.append((prompt, kw))
-        return {"reply": "Nike のランニングシューズ、出品価格¥5,000です！", "highlights": ["Nike の人気モデル", "状態良好"]}
+        return {"reply": "Nike のランニングシューズ、出品価格¥5,000です！", "highlights": ["Nike のランニングシューズ", "状態良好"]}
 
     monkeypatch.setattr(ai, "_ask_json", fake_ask)
     replies = [_ask(client, item["id"], mode="pitch").json(), _ask(client, item["id"], "サイズ感はどうですか").json()]
@@ -176,3 +176,64 @@ def test_fallback_pitch_compares_with_the_market():
     assert "¥20,000" in none["reply"] and none["highlights"]
     sold = ai_clerk.fallback_pitch(dataclasses.replace(view, sold=True), None)
     assert "売り切れ" in sold["reply"]
+
+
+# ---------- できない約束・根拠のない誇張(2026-12-12、本物の Gemini で出たもの) ----------
+def _view(**kw) -> ai_clerk.PublicItem:
+    base = dict(title="Nike running shoes", description="数回履きました。", category="Men", condition="Good",
+                price=5000, brand="Nike", sold=False)
+    return ai_clerk.PublicItem(**{**base, **kw})
+
+
+@pytest.mark.parametrize("reply", [
+    "発送時期については商品説明に記載がないため確認が必要です。出品者へ確認いたしますので、少々お待ちいただけますでしょうか。",
+    "出品者に確認します。",
+    "後ほどご連絡いたします。",
+    "少々お待ちください。",
+])
+def test_reply_that_promises_what_the_clerk_cannot_do_is_not_used(reply):
+    assert ai_clerk.valid_answer({"reply": reply, "highlights": []}, _view(), None, ai_clerk.QA) is None
+
+
+@pytest.mark.parametrize("reply", ["大人気の Nike のシューズです。", "極上の状態です。", "激レアなモデルです。", "新品同様のきれいさです。",
+                                   "最高品質の一足です。", "プレミア価格がつく前に。"])
+def test_hype_not_in_the_item_info_is_not_used(reply):
+    assert ai_clerk.valid_answer({"reply": reply, "highlights": []}, _view(), None, ai_clerk.QA) is None
+
+
+def test_hype_word_is_allowed_when_the_item_info_says_it():
+    view = _view(description="限定カラーの激レアモデル。新品同様です。")
+    got = ai_clerk.valid_answer({"reply": "限定カラーの激レアモデル、新品同様です。", "highlights": []}, view, None, ai_clerk.QA)
+    assert got is not None
+    # highlights も同じ検査を通す
+    assert ai_clerk.valid_answer({"reply": "Nike のシューズです。", "highlights": ["大人気", "数回のみ使用"]},
+                                 _view(), None, ai_clerk.PITCH) is None
+
+
+def test_unknown_question_is_guided_to_where_the_buyer_can_ask(client, users, monkeypatch):
+    """分からないことは「書かれていません」+ 出品者に聞ける場所の案内。Gemini が約束をしたら定型文に戻る。"""
+    item = _item_with_floor(client, users)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kw: {
+        "reply": "出品者へ確認いたしますので、少々お待ちください。", "highlights": []})
+    body = _ask(client, item["id"], "いつ発送してもらえますか").json()
+    assert body["source"] == "fallback"
+    assert ai_clerk.NO_INFO in body["reply"] and ai_clerk.ASK_SELLER in body["reply"]
+    assert not any(w in body["reply"] for w in ai_clerk.PROMISE_NG_WORDS)
+
+
+def test_prompt_forbids_promises_and_hype(client, users, monkeypatch):
+    item = _item_with_floor(client, users)
+    prompts = []
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kw: prompts.append(prompt) or None)
+    _ask(client, item["id"], "いつ発送してもらえますか")
+    assert "店員にできない約束をしない" in prompts[0] and ai_clerk.ASK_SELLER in prompts[0] and "大人気" in prompts[0]
+
+
+def test_fixed_replies_pass_the_same_checks():
+    """定型文も、Gemini の返事にかける検査(約束・誇張)を通る。"""
+    view = _view()
+    for q in ("いつ発送してもらえますか", "傷はありますか", "相場より安い?", "ブランドは?"):
+        r = ai_clerk.fallback_answer(view, None, q)
+        assert ai_clerk.valid_answer(r, view, None, ai_clerk.QA) is not None, r
+    r = ai_clerk.fallback_pitch(view, None)
+    assert ai_clerk.valid_answer(r, view, None, ai_clerk.PITCH) is not None, r

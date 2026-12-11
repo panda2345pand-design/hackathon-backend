@@ -5,6 +5,7 @@ import re
 import time
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
 
 from app.db import SessionLocal
@@ -931,3 +932,72 @@ def test_persona_gemini_lines_get_the_same_checks(client, users, monkeypatch):
     n = _negotiate_as(client, users["bob"], item["id"], 4500, "osaka").json()
     assert n["source"] == "fallback" and n["agreed_price"] == 4300
     assert n["rounds"][0]["buyer_message"] == ai._fallback_messages(rounds, 4300, "osaka")[0]["buyer_message"]
+
+
+# ---------- 2026-12-12:本物の Gemini(キャラ付き)で出た、限度の匂わせと「間を取って」 ----------
+# 上限 ¥2,800 の不成立(osaka)と、上限 ¥3,700 の合意(direct)の実際の金額
+_REAL_NO_DEAL = [(2000, 3900), (2100, 3800), (2300, 3600), (2700, 3500)]
+_REAL_AGREED = [(2700, 3900), (2900, 3800), (3300, 3600), (3400, 3400)]
+
+
+def _real_rounds(pairs):
+    return [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate(pairs)]
+
+
+def _ok_lines(rounds):
+    return [{"round": r["round"], "buyer_message": f"上げて¥{r['buyer_offer']:,}でお願いします。",
+             "seller_message": f"下げて¥{r['seller_ask']:,}でいかがでしょうか。"} for r in rounds]
+
+
+@pytest.mark.parametrize("pairs,agreed,i,line", [
+    (_REAL_NO_DEAL, None, 3, "ほんなら¥2,700まで奮発するわ。これで手を打ってえな。"),
+    (_REAL_AGREED, 3400, 3, "どうしても諦められません。全力を尽くして¥3,400に上げます。お願いします。"),
+    (_REAL_AGREED, 3400, 3, "ほなもうちょっと頑張るから、¥3,400で手を打ってぇな。"),
+    (_REAL_AGREED, 3400, 2, "目一杯上げて¥3,300です。"),
+])
+def test_buyer_line_hinting_its_limit_in_a_moved_round_is_not_used(pairs, agreed, i, line):
+    rounds = _real_rounds(pairs)
+    lines = _ok_lines(rounds)
+    assert ai._valid_messages({"rounds": lines}, rounds, agreed) is not None  # 置き換える前は通る
+    lines[i] = {**lines[i], "buyer_message": line}
+    assert ai._valid_messages({"rounds": lines}, rounds, agreed) is None
+
+
+def test_middle_words_only_when_the_amount_is_really_the_middle():
+    """「間を取って」は、直前の両者の提示額の真ん中(100 円単位の丸めの差まで)のときだけ通す。"""
+    # 本物の Gemini:買い手 ¥3,200、前の売り手 ¥3,800 → 真ん中は ¥3,500。売り手は ¥3,600 に「間を取って」と付けた
+    rounds = _real_rounds([(2800, 3900), (3000, 3800), (3200, 3600), (3500, 3500)])
+    lines = _ok_lines(rounds)
+    lines[2] = {**lines[2], "seller_message": "ありがとうございます。間を取って¥3,600ではいかがでしょうか。"}
+    assert ai._valid_messages({"rounds": lines}, rounds, 3500) is None
+    # 真ん中ちょうど(¥3,500)なら通す
+    rounds = _real_rounds([(2800, 3900), (3000, 3800), (3200, 3500), (3500, 3500)])
+    lines = _ok_lines(rounds)
+    lines[2] = {**lines[2], "seller_message": "間をとって¥3,500ではいかがでしょうか。"}
+    assert ai._valid_messages({"rounds": lines}, rounds, 3500) is not None
+    # 真ん中が 50 円単位(¥3,450)のとき、100 円単位に丸めた ¥3,400・¥3,500 は通し、¥3,300 は弾く
+    for ask, ok in ((3400, True), (3500, True), (3300, False)):
+        rounds = _real_rounds([(2800, 3900), (3000, 3800), (3100, ask), (3500, 3500)])
+        lines = _ok_lines(rounds)
+        lines[2] = {**lines[2], "seller_message": f"間を取って¥{ask:,}でいかがでしょうか。"}
+        assert (ai._valid_messages({"rounds": lines}, rounds, 3500) is not None) is ok, ask
+    # 買い手の直前は前の往復の 2 人:¥3,000 と ¥3,800 の真ん中 ¥3,400
+    rounds = _real_rounds([(2800, 3900), (3000, 3800), (3400, 3600), (3500, 3500)])
+    lines = _ok_lines(rounds)
+    lines[2] = {**lines[2], "buyer_message": "間を取って¥3,400でいかがでしょうか。"}
+    assert ai._valid_messages({"rounds": lines}, rounds, 3500) is not None
+    # 1 往復目は、どちらの側も使えない
+    lines = _ok_lines(rounds)
+    lines[0] = {**lines[0], "buyer_message": "間を取って¥2,800でお願いします。"}
+    assert ai._valid_messages({"rounds": lines}, rounds, 3500) is None
+
+
+def test_prompt_asks_moved_side_to_say_it_moved(monkeypatch):
+    seen = []
+    rounds = _real_rounds(_REAL_NO_DEAL)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kw: seen.append(prompt) or None)
+    for persona in ("standard", "osaka"):
+        ai.persona_negotiation_messages("本", rounds, "no_deal", None, persona)
+    assert len(seen) == 2
+    for p in seen:
+        assert "前の往復から金額を動かしたことがはっきり分かる言葉を必ず入れる" in p and "「間を取って」は" in p and "奮発" in p

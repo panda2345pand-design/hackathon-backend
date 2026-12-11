@@ -300,13 +300,36 @@ STEP_WORD = "歩み寄"   # 金額を動かしていない側のせりふに、�
 # 一覧は、本番で出たふつうのせりふ(残りの 15 本)を弾かない範囲にしてある(tests/test_auto_negotiation.py の PROD_LINES)。
 HOLD_WORDS = ("難しい", "厳しい", "これ以上")  # 「これ以上は難しいです」の仲間。買い手は、限度に着いて動けない往復でだけ言ってよい
 _LIMIT_WORDS = ("限界", "限度", "精一杯", "精いっぱい", "せいいっぱい", "ギリギリ", "ぎりぎり", "最大限", "できる限り", "可能な限り",
-                "ここまで", "までなら", "までしか", "までが", "までで")
+                "ここまで", "までなら", "までしか", "までが", "までで",
+                # 2026-12-12 の本物の Gemini(キャラ付き)で、動いた往復に出た「限度の近く」を匂わせる言い方
+                # (「¥2,700まで奮発するわ。これで手を打ってえな」「全力を尽くして¥3,400に上げます」)
+                "奮発", "全力", "手を打", "目一杯", "めいっぱい", "ありったけ", "出し切")
 # 売り手:どの往復でも言わない。「下げられ」は「◯◯まで下げられます」「これ以上は下げられません」の両方に当たる
 SELLER_LIMIT_WORDS = HOLD_WORDS + _LIMIT_WORDS + ("下限", "最低", "底値", "下げられ", "値下げでき", "値引きでき", "安くでき")
 # 買い手:どの往復でも言わない(「予算は◯◯まで」「◯◯が上限」)
 BUYER_LIMIT_WORDS = _LIMIT_WORDS + ("上限", "予算", "最高で")
 # 買い手:限度(上限の手前)に着いて動けず、そのあとも上がらない往復でだけ言ってよい(「これ以上は出せません」もここ)
 BUYER_HOLD_WORDS = HOLD_WORDS + ("出せ", "上げられ")
+
+
+# 「間を取って」:直前の両者の提示額の真ん中でなければ使わない(本物の Gemini が、真ん中でない金額に「間を取って」と付けた)
+MIDDLE_WORDS = ("間を取", "間をと", "あいだを取", "あいだをと", "中間", "真ん中", "折半")
+MIDDLE_TOLERANCE = 50  # 100 円単位の 2 つの金額の真ん中は 50 円単位。100 円単位に丸めた差まで許す
+
+
+def _middle_ok(rounds: list[dict], i: int, side: str) -> bool:
+    """i 番目の往復のその側(buyer / seller)の金額が、直前の両者の提示額の真ん中(丸めの差まで)か。
+    会話の順は「買い手 → 売り手」:売り手の直前は、前の往復の売り手と、この往復の買い手。買い手の直前は、前の往復の 2 人。
+    1 往復目は「直前の両者」がそろわないので、どちらの側もいつも False。"""
+    if side == "seller":
+        if i == 0:  # 売り手の最初の提示の前には、買い手の提示しか無い
+            return False
+        a, b, amount = rounds[i - 1]["seller_ask"], rounds[i]["buyer_offer"], rounds[i]["seller_ask"]
+    else:
+        if i == 0:
+            return False
+        a, b, amount = rounds[i - 1]["buyer_offer"], rounds[i - 1]["seller_ask"], rounds[i]["buyer_offer"]
+    return abs(amount - (a + b) / 2) <= MIDDLE_TOLERANCE
 
 
 def _decline_line(seller_ask: int) -> str:
@@ -324,6 +347,7 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
     - 買い手のせりふに、自分がいくらまで出せるかを言う・ほのめかす言い方が入っている(BUYER_LIMIT_WORDS。どの往復でも)
     - 買い手のせりふに「これ以上は難しい」の仲間(BUYER_HOLD_WORDS)が入っている。ただし、限度に着いて同じ金額をくり返し、
       そのあとも金額が上がらない往復だけは通す(_buyer_goes_up_later)
+    - 「間を取って」の仲間(MIDDLE_WORDS)が、直前の両者の提示額の真ん中でない金額に付いている(_middle_ok)
     不成立で終わる最後の往復の売り手のせりふは、Gemini の返事を見ずに、決まった文(_decline_line)にする。"""
     got = (data or {}).get("rounds")
     if not isinstance(got, list) or len(got) != len(rounds):
@@ -346,6 +370,9 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
         if _says(seller, SELLER_LIMIT_WORDS) or _says(buyer, BUYER_LIMIT_WORDS):
             return None
         if _says(buyer, BUYER_HOLD_WORDS) and (buyer_moved or _buyer_goes_up_later(rounds, i)):
+            return None
+        if (_says(buyer, MIDDLE_WORDS) and not _middle_ok(rounds, i, "buyer")) or \
+                (_says(seller, MIDDLE_WORDS) and not _middle_ok(rounds, i, "seller")):
             return None
         out.append({"buyer_message": buyer, "seller_message": seller})
     return out
@@ -586,6 +613,10 @@ def persona_negotiation_messages(title: str, rounds: list[dict], outcome: str, a
         "1 つのせりふの中で「〜ですが、〜ですが、」のように「が、」を 2 回続けない。"
         "最後の往復のせりふは結果に合わせる。" + accepts + declines + _persona_tone(persona) +
         "「前の往復より上げた」「前の往復より下げた」と書かれた側は、金額を動かして歩み寄ったことが分かる言い方にする。"
+        "「前の往復より上げた」「前の往復より下げた」と書かれた側のせりふには、「上げて」「下げて」「歩み寄って」のように、"
+        "前の往復から金額を動かしたことがはっきり分かる言葉を必ず入れる(金額だけを言うせりふにしない)。"
+        "「奮発」「全力」「手を打って」「目一杯」のように、その金額が限度の近くだと匂わせる言い方はさせない。"
+        "「間を取って」は、その金額が直前の 2 人の提示額のちょうど真ん中のときだけ使う。"
         "「前の往復と同じ」と書かれた側は、同じ金額をもう一度お願いする言い方にする。"
         "その側には「歩み寄って」「もう少し」「さらに」のように、金額を動かしたような言い方をさせない。"
         "売り手のせりふには、どの往復でも、自分がどこまで下げられるかを言う・ほのめかす言い方をさせない"

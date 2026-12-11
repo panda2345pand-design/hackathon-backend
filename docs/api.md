@@ -476,7 +476,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - `reserve_price < start_price` は 422 `invalid_reserve`。商品名・説明に禁止語があれば 422 `prohibited`
 - `item_id` を付けるときは、自分が出品した売れていない商品だけ(他人の商品は 403 `not_seller`、売り切れは 409 `sold`)。`ai_market_price` はその商品の価格予測(無ければ null)
 - `seed_demo_bots: true` で仕込みの AI 代理人 3 人(`アキラ(執事)`/`みさき(大阪)`/`たかし(マニア)`)が入る。上限は最低落札価格の 0.85〜1.35 倍に乱数でばらす(100 円単位)
-- `sales_pitch` は Gemini(6 秒であきらめて定型文)
+- `sales_pitch` は Gemini(10 秒であきらめて定型文。部屋を作るときに 1 回)
 - 返り値:`{id, join_code(6桁), title, image_url, start_price, ai_market_price, sales_pitch, mode, status, entry_closes_at, server_now, created_by_me}`
 
 ### `GET /auctions/active`(認証なし)
@@ -487,7 +487,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 共通契約 2-3 の形。`participants[]` は `{bid_id, nickname, persona, note, is_demo_bot, joined_at}`(上限は無い)。`status != "closed"` のとき `result` は null。
 - **締め処理は遅延評価**:締切を過ぎて `open` のままなら、この GET(か `/me`・`/close-now`)が締める。
   `UPDATE auctions SET status='closing' WHERE id=… AND status='open'` が通った 1 リクエストだけが計算する(同時に何人来ても 1 回)。
-  Gemini を待つ間(最大 6 秒)にほかの人が GET すると `status: "closing"`(`result: null`)が返るので、画面は少し待って読み直す。
+  Gemini を待つ間(最大 10 秒。全員のせりふと実況を 1 回の問い合わせで書く)にほかの人が GET すると `status: "closing"`(`result: null`)が返るので、画面は少し待って読み直す。
   `closing` のまま 20 秒たったら(締めていたリクエストが落ちた)、次の GET が定型文で締め直す。
 - `result.events[].kind`:`drop`(降りた。上限の低い順)/`final_duel`(残り 2 人になった)/`sold`(落札)/`no_sale`(不成立。最後の 1 件)。
   `at_ms` は演出の時刻(開始価格から落札額まで 14〜18 秒)。`line` はキャラの口調のせりふ(Gemini。だめなら定型文)
@@ -558,6 +558,10 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
   **出品者の最低価格(`min_price`)は、プロンプトにも返り値にも入らない**(`app/services/ai_clerk.py` の `PublicItem` に項目が無い。テスト `tests/test_ai_clerk.py`)
 - 値段の相談(「最低価格は?」「いくらまで値下げできる?」「まけて」)には Gemini を呼ばず、「店員は最低価格を知らされていない。値段の相談は AI 交渉(公開の規則)へ」と決まった文で答える
 - 悪口・個人情報の聞き出し・出品禁止物の言葉が入った質問には、決まった文で「お答えできません」と返す
+- Gemini の返事は、次のどれかが入っていたら使わず定型文にする:値下げの約束・最低価格に触れる言い方・渡していない金額、
+  店員にできない約束(「出品者に確認いたします」「少々お待ちください」「後ほどご連絡します」など)、
+  商品の情報(商品名・説明・状態・ブランド)に無い誇張(「大人気」「極上」「激レア」「プレミア」「新品同様」「最高品質」など)。
+  分からないことは「商品説明に書かれていません。購入前に確かめたいことは、「価格交渉する」のメッセージ欄で出品者に聞けます。」の形で案内する
 - Gemini の返事は検査してから使う:値下げの約束・最低価格に触れる言い方・プロンプトに渡していない金額が入っていたら使わず、定型文にする
 - 商品説明に書いていないことは「商品説明に記載がないため確認が必要です」と答える(Gemini にもそう指示し、定型文もそう答える)
 - 回数の制限:IP ごとに 1 分 12 回まで(超えると 429 code=too_many_clerk_requests)。サーバーのメモリで数える(インスタンスごと)
