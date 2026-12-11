@@ -351,8 +351,103 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
     return out
 
 
-def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dict]:
+# ---------- 4-2. 買い手 AI のキャラ(口調だけを変える) ----------
+# どのキャラでも、金額と結果は同じ規則(negotiation_rule)が決める。キャラは Gemini のせりふと定型文の「買い手の口調」にだけ使い、
+# 規則には渡さない(auto_negotiation.run)。売り手のせりふ・限度を言わせない検査(_valid_messages)は、どのキャラでも同じ。
+STANDARD = "standard"
+PERSONAS = {STANDARD: "標準(おまかせ)", "osaka": "大阪のおばちゃん", "butler": "ていねいな執事", "direct": "熱血マニア"}
+# Gemini に伝える口調。standard は口調の指示を足さない(プロンプトは今までと 1 字も変わらない)
+_PERSONA_TONE = {
+    "osaka": "陽気で人懐っこい関西弁の大阪のおばちゃん。押しは強いが感じよく値切る(例「ほな、もう一声まけてえな」)",
+    "butler": "礼儀正しく上品な執事の口調(例「恐れ入ります。◯◯にてお譲りいただけますと幸いでございます」)",
+    "direct": "短く情熱的な熱血マニア。その商品を本気で欲しい気持ちが伝わる口調(例「これずっと探してたんです」)",
+}
+
+
+def normalize_persona(value) -> str:
+    """知らない値・文字列でない値は standard にする(キャラは 4 種で固定)。"""
+    return value if isinstance(value, str) and value in PERSONAS else STANDARD
+
+
+# 定型文の買い手のせりふ。往復で起きたこと(_buyer_kind)ごとに 1 文。{o} はその往復の買い手の提示額(¥4,500 の形)。
+# standard は、キャラを足す前の文そのまま。どのキャラの文も、Gemini のせりふにかける検査(_valid_messages)を通る:
+# 上限を言う・ほのめかす言い方(BUYER_LIMIT_WORDS)を入れない。「これ以上」「難しい」「出せ」(BUYER_HOLD_WORDS)は held / held_again だけ。
+# 「歩み寄」は使わない。「円」「？」「！」は使わず、文は「。」で終える。60 字以内(MESSAGE_CHARS)
+_BUYER_LINES = {
+    STANDARD: {
+        "first": "はじめまして。{o}でお譲りいただけないでしょうか。",
+        "hold_rises": "{o}でお願いできればと思います。",
+        "hold_rises_again": "引き続き、{o}でお願いできればと思います。",
+        "held": "{o}でお願いできればと思います。これ以上は難しいです。",
+        "held_again": "申し訳ありません。{o}から、これ以上は難しいです。",
+        "meets": "それでは、{o}でお願いします。",
+        "agreed": "{o}でいかがでしょうか。ご検討をお願いします。",
+        "last": "最後に、{o}ではいかがでしょうか。",
+        "second": "では、{o}ではいかがでしょうか。",
+        "raise": "もう少し上げて、{o}ではいかがでしょうか。",
+    },
+    "osaka": {
+        "first": "こんにちは〜。これええなあ、{o}でどないやろ。",
+        "hold_rises": "{o}でなんとか頼むわ。",
+        "hold_rises_again": "まだまだ、{o}で頼むわ。",
+        "held": "{o}で頼むわ。これ以上はほんまに難しいねん。",
+        "held_again": "かんにんな。{o}から、これ以上は難しいわ。",
+        "meets": "よっしゃ、{o}で買わせてもらうわ。",
+        "agreed": "{o}でどうやろ。ええ返事待ってるで。",
+        "last": "ほな最後や、{o}でどないやろ。",
+        "second": "ほな、{o}でどうやろ。もう一声まけてえな。",
+        "raise": "しゃあないなあ、ちょっと上げて{o}でどうや。",
+    },
+    "butler": {
+        "first": "お初にお目にかかります。{o}にてお譲りいただけますと幸いでございます。",
+        "hold_rises": "{o}にて、お願い申し上げます。",
+        "hold_rises_again": "重ねて、{o}にてお願い申し上げます。",
+        "held": "{o}にてお願い申し上げます。これ以上は控えさせていただきます。",
+        "held_again": "誠に恐縮ですが、{o}から、これ以上は難しゅうございます。",
+        "meets": "かしこまりました。{o}にて頂戴いたします。",
+        "agreed": "{o}にて、ご検討のほどお願い申し上げます。",
+        "last": "最後のご相談でございます。{o}ではいかがでございましょう。",
+        "second": "恐れ入ります。{o}ではいかがでございましょう。",
+        "raise": "僭越ながら少々上げまして、{o}ではいかがでございましょう。",
+    },
+    "direct": {
+        "first": "これずっと探してたんです。{o}でお願いします。",
+        "hold_rises": "{o}で、どうかお願いします。",
+        "hold_rises_again": "変わらず、{o}でお願いします。",
+        "held": "{o}でお願いします。悔しいけど、これ以上は難しいです。",
+        "held_again": "本当に悔しいです。{o}から、これ以上は難しいです。",
+        "meets": "決めました。{o}で買います。",
+        "agreed": "{o}でどうですか。大事に使います。",
+        "last": "最後の勝負です。{o}でどうですか。",
+        "second": "本気です。{o}でどうですか。",
+        "raise": "熱意を上乗せして、{o}でどうですか。",
+    },
+}
+
+
+def _buyer_kind(rounds: list[dict], moved: list[tuple[bool, bool]], i: int, agreed_price: int | None) -> str:
+    """i 番目の往復で買い手に起きたこと(定型文の選び方)。キャラを足す前の _fallback_messages の if 文の順のまま。"""
+    r, buyer_moved = rounds[i], moved[i][0]
+    first, last = i == 0, i == len(rounds) - 1
+    agreed = last and agreed_price is not None
+    if first:
+        return "first"
+    if not buyer_moved and _buyer_goes_up_later(rounds, i):  # 限度に着いているが、最後の往復で規則がもっと高い金額を決める
+        return "hold_rises" if moved[i - 1][0] else "hold_rises_again"
+    if not buyer_moved:  # 限度(上限の手前)に達していて、上げられない(2 回続くときは、同じ文をくり返さない)
+        return "held" if moved[i - 1][0] else "held_again"
+    if agreed and r["buyer_offer"] == rounds[i - 1]["seller_ask"]:  # 売り手が前の往復に出していた金額まで上げて、買う
+        return "meets"
+    if agreed:
+        return "agreed"
+    if last:
+        return "last"
+    return "second" if i == 1 else "raise"
+
+
+def _fallback_messages(rounds: list[dict], agreed_price: int | None, persona: str = STANDARD) -> list[dict]:
     """Gemini が使えないときの定型のせりふ。同じ入力なら必ず同じ文になる。
+    persona は買い手の口調だけを変える(_BUYER_LINES)。売り手のせりふと、どの往復でどの文を選ぶかは、どのキャラでも同じ。
     せりふは 4 つに分ける:動いた(歩み寄る言い方)/動けない(同じ金額をもう一度お願いする)/合意(受ける)/不成立(見送る)。
     2026-12-07 の夜までは、往復の番号だけで文を決めていたので、同じ金額をくり返しながら「もう少し歩み寄って」と言っていた。
 
@@ -367,28 +462,12 @@ def _fallback_messages(rounds: list[dict], agreed_price: int | None) -> list[dic
     定型文は、Gemini のせりふにかける検査(_valid_messages)をそのまま通る(テストで確かめている)。"""
     out = []
     moved = _moved(rounds)
+    lines = _BUYER_LINES[normalize_persona(persona)]
     for i, (r, (buyer_moved, seller_moved)) in enumerate(zip(rounds, moved)):
         first, last = i == 0, i == len(rounds) - 1
         agreed = last and agreed_price is not None
         buyer_offer, seller_ask = f"¥{r['buyer_offer']:,}", f"¥{r['seller_ask']:,}"
-        if first:
-            buyer = f"はじめまして。{buyer_offer}でお譲りいただけないでしょうか。"
-        elif not buyer_moved and _buyer_goes_up_later(rounds, i):  # 限度に着いているが、最後の往復で規則がもっと高い金額を決める
-            buyer = (f"{buyer_offer}でお願いできればと思います。" if moved[i - 1][0]
-                     else f"引き続き、{buyer_offer}でお願いできればと思います。")
-        elif not buyer_moved:  # 限度(上限の手前)に達していて、上げられない(2 回続くときは、同じ文をくり返さない)
-            buyer = (f"{buyer_offer}でお願いできればと思います。これ以上は難しいです。" if moved[i - 1][0]
-                     else f"申し訳ありません。{buyer_offer}から、これ以上は難しいです。")
-        elif agreed and r["buyer_offer"] == rounds[i - 1]["seller_ask"]:  # 売り手が前の往復に出していた金額まで上げて、買う
-            buyer = f"それでは、{buyer_offer}でお願いします。"
-        elif agreed:
-            buyer = f"{buyer_offer}でいかがでしょうか。ご検討をお願いします。"
-        elif last:
-            buyer = f"最後に、{buyer_offer}ではいかがでしょうか。"
-        elif i == 1:
-            buyer = f"では、{buyer_offer}ではいかがでしょうか。"
-        else:
-            buyer = f"もう少し上げて、{buyer_offer}ではいかがでしょうか。"
+        buyer = lines[_buyer_kind(rounds, moved, i, agreed_price)].format(o=buyer_offer)
 
         if agreed:
             # 合意した往復は、買い手の提示と売り手の提示が同じ金額(規則がそう記録する):買い手が出した金額を、売り手がそのまま受ける。
@@ -459,6 +538,21 @@ def negotiation_inputs() -> dict:
 
 
 def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_price: int | None) -> tuple[list[dict], str]:
+    """標準(standard)の口調でせりふを書く。キャラを足す前からある入口で、プロンプト・定型文・返り値は今までと同じ。"""
+    return persona_negotiation_messages(title, rounds, outcome, agreed_price, STANDARD)
+
+
+def _persona_tone(persona: str) -> str:
+    """キャラの口調の指示(プロンプトに足す文)。standard は空文字(プロンプトに何も足さない)。"""
+    tone = _PERSONA_TONE.get(normalize_persona(persona))
+    if not tone:
+        return ""
+    return (f"buyer_message(買い手のAIのせりふ)だけは、次の口調で書く:{tone}。seller_message は今までどおり丁寧に書く。"
+            "口調を変えても、ここに書いた条件(金額の書き方・文の終わり・限度を言わない など)はすべて守る。")
+
+
+def persona_negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_price: int | None,
+                                 persona: str) -> tuple[list[dict], str]:
     """AI 同士の価格交渉の、各往復のせりふを書く。返り値は ([{"buyer_message", "seller_message"}, ...], "gemini" | "fallback")。
 
     - 金額と結果は規則(negotiation_rule)で決まっている。Gemini はそれを言葉にするだけ。
@@ -471,6 +565,8 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
       決まっているので、Gemini に任せる意味が無い。
     - 金額の書き方(¥6,500)と文の終わり(。)は、Gemini に指示したうえで、返事もそろえ直す(_tidy)。
     - Gemini を待つのは NEGOTIATION_GIVE_UP_SECONDS(10 秒)まで。過ぎたら定型のせりふにする(source は "fallback"。金額と結果は同じ)。
+    - persona(キャラ)は、買い手のせりふの口調だけを変える(プロンプトに口調の指示を 1 文足す・定型文を差し替える)。
+      金額・結果は引数で決まっていて、persona は規則に渡らない。検査(_valid_messages)はどのキャラでも同じ。
     """
     material = _negotiation_material(title, rounds, agreed_price)
     # 合意した往復は、買い手の提示と売り手の提示が同じ金額(規則がそう記録する):買い手が合意額を出し、売り手が受ける
@@ -488,7 +584,7 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
         f"金額は、上の書き方のとおり「¥{rounds[0]['buyer_offer']:,}」の形(¥ と 3 桁ごとのカンマ)で書く。「◯◯円」とは書かない。"
         "文の終わりは、どのせりふも「。」にする。「？」「！」は使わない(問いかけも「〜いかがでしょうか。」のように「。」で終える)。"
         "1 つのせりふの中で「〜ですが、〜ですが、」のように「が、」を 2 回続けない。"
-        "最後の往復のせりふは結果に合わせる。" + accepts + declines +
+        "最後の往復のせりふは結果に合わせる。" + accepts + declines + _persona_tone(persona) +
         "「前の往復より上げた」「前の往復より下げた」と書かれた側は、金額を動かして歩み寄ったことが分かる言い方にする。"
         "「前の往復と同じ」と書かれた側は、同じ金額をもう一度お願いする言い方にする。"
         "その側には「歩み寄って」「もう少し」「さらに」のように、金額を動かしたような言い方をさせない。"
@@ -506,7 +602,7 @@ def negotiation_messages(title: str, rounds: list[dict], outcome: str, agreed_pr
     messages = _valid_messages(data, rounds, agreed_price)
     if messages:
         return messages, "gemini"
-    return _fallback_messages(rounds, agreed_price), "fallback"
+    return _fallback_messages(rounds, agreed_price, persona), "fallback"
 
 
 # ---------- 5. 写真から出品の下書きを作る ----------

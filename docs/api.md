@@ -31,7 +31,8 @@
 | GET | /items/{id} | 任意 | | ItemDetail |
 | POST | /items | ✔ | `{title, description, category, brand?, condition, price, image_url?, min_price?}` | 201 ItemDetail。禁止物なら 422 code=prohibited。min_price が 1 未満か price より大きいと 422 code=invalid_min_price |
 | PATCH | /items/{id}/min-price | ✔(出品者のみ) | `{min_price: int \| null}`(必須。null = 自動交渉をやめる) | ItemDetail。他人は 403 code=not_seller、範囲の外は 422 code=invalid_min_price |
-| POST | /items/{id}/auto-negotiate | ✔ | `{max_price}`(1〜9,999,999) | Negotiation(下の「AI 同士の価格交渉」) |
+| POST | /items/{id}/auto-negotiate | ✔ | `{max_price, persona?}`(1〜9,999,999。persona は下の「買い手 AI のキャラ」) | Negotiation(下の「AI 同士の価格交渉」) |
+| POST | /items/{id}/ai-clerk | — | `{mode: "qa" \| "pitch", question}` | `{reply, highlights, disclaimer, source}`(下の「AI 専属店員」) |
 | GET | /items/{id}/negotiations | ✔ | | `{negotiations:[Negotiation]}` 新しい順 |
 | POST | /items/{id}/purchase | ✔ | | 201 Order。自分の商品 403 code=own_item、売り切れ 409 code=sold |
 | GET | /items/{id}/price-estimate | — | | PriceEstimate |
@@ -162,7 +163,7 @@
 数字と決め方は [negotiation_report.md](negotiation_report.md)。
 
 ### `POST /items/{id}/auto-negotiate`(認証必須・買い手)
-入力 `{"max_price": int}`(1 以上 9,999,999 以下。範囲の外は標準の 422)
+入力 `{"max_price": int, "persona": "standard"}`(max_price は 1 以上 9,999,999 以下。範囲の外は標準の 422。persona は任意。下の「買い手 AI のキャラ」)
 
 返り値 200(Negotiation):
 ```json
@@ -184,9 +185,11 @@
     "withheld": ["売り手の最低価格", "買い手の上限"]
   },
   "created_at": "…",
-  "buyer": {"id": "…", "name": "…"}
+  "buyer": {"id": "…", "name": "…"},
+  "persona": "standard"
 }
 ```
+- `persona`(2026-12-12 追加): この交渉で使った買い手 AI のキャラ。POST の返り値だけに入れた値が入る。DB には保存しないので、`GET /items/{id}/negotiations` ではいつも `standard`
 - `outcome`: `agreed` | `no_deal`。`agreed_price` と `offer_id` は no_deal なら null
 - `max_price`: 買い手本人への返り値にだけ入る(出品者が読むと null)
 - **取引ごとの「得」は、本人の側だけ**(2026-12-08)。得 = 取引しなかった場合と比べた得(買い手は `max_price − agreed_price`、出品者は `agreed_price − 自分の min_price`)。
@@ -446,3 +449,49 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - ID(UUID)・created_at はサーバーのモデル生成関数が作る。クライアントから受け取らない。
 - `source: "fallback"` は Gemini のキーが無い/失敗したときの決め打ち応答(画面に「AI 未接続」と出す)。
 - AI 同士の価格交渉の合意額は、サーバーの規則が決める。クライアントが送るのは自分の限度額(min_price / max_price)だけ。
+
+## 買い手 AI のキャラ(persona。2026-12-12)
+`POST /items/{id}/auto-negotiate` の入力に `persona` を足せる。**変わるのは買い手 AI のせりふの口調だけ**で、各往復の提示額・合意額・成立するかは 1 円も変わらない。
+
+| persona | 表示名 | 口調 |
+|---|---|---|
+| `standard` | 標準(おまかせ) | 今までどおりの丁寧な口調(省略したときもこれ) |
+| `osaka` | 大阪のおばちゃん | 陽気な関西弁(「ほな、もう一声まけてえな」) |
+| `butler` | ていねいな執事 | 上品な執事口調(「◯◯にてお譲りいただけますと幸いでございます」) |
+| `direct` | 熱血マニア | 短く情熱的(「これずっと探してたんです」) |
+
+- 知らない値・文字列でない値は `standard` として扱う(422 にしない)。返り値の `persona` は扱った値
+- 金額を決める規則(`negotiation_rule.negotiate`)には persona を渡さない(`app/services/auto_negotiation.py`)。テスト:`tests/test_auto_negotiation.py` の
+  `test_persona_never_changes_a_single_yen`(同じ乱数の種で 4 キャラを流し、各往復の提示額・合意額・結果が全部同じ)
+- Gemini には、`standard` 以外のとき口調の指示を 1 文だけ足す。`standard` のプロンプト・定型文は、キャラを足す前と 1 字も同じ(`test_persona_prompt_only_adds_one_tone_sentence`)
+- 限度を言わせない検査(売り手は下限を、買い手は上限を言わない)は、どのキャラでも同じ。キャラの定型文もこの検査を通る(`test_persona_lines_pass_the_same_guards_as_standard`)
+- 売り手のせりふはキャラで変わらない
+
+## AI 専属店員(`POST /items/{id}/ai-clerk`。2026-12-12)
+ログインなし。商品ページで、出品者の代わりに AI が商品を紹介し、買い手の質問に即答する(出品者にコメントで聞く気まずさ・返信待ちをなくす)。
+
+入力:
+```json
+{"mode": "qa", "question": "この価格はお得ですか？"}
+```
+- `mode`: `qa`(質問に即答。`question` 必須、空なら 422 code=question_required)| `pitch`(実演販売のひとこと。`question` は空でよい)。既定は `qa`
+- `question`: 200 字まで(超えると標準の 422)
+
+返り値 200:
+```json
+{
+  "reply": "店員の返答テキスト",
+  "highlights": ["ブランド:Nike", "状態:目立った傷や汚れなし", "AI 相場予測:¥3,400"],
+  "disclaimer": "商品の説明と価格予測モデルをもとに AI 専属店員が回答しています（出品者の最低価格は知りません）。",
+  "source": "gemini"
+}
+```
+- `source`: `gemini` | `fallback`(Gemini が使えない・6 秒で返らない・返事が検査に通らない・値段の相談や答えられない質問)
+- 材料は、だれでも見られる商品の情報(商品名・説明・カテゴリ・状態・出品価格・ブランド・販売状況)と、価格予測モデルの目安(目安額・よくある幅・根拠)だけ。
+  **出品者の最低価格(`min_price`)は、プロンプトにも返り値にも入らない**(`app/services/ai_clerk.py` の `PublicItem` に項目が無い。テスト `tests/test_ai_clerk.py`)
+- 値段の相談(「最低価格は?」「いくらまで値下げできる?」「まけて」)には Gemini を呼ばず、「店員は最低価格を知らされていない。値段の相談は AI 交渉(公開の規則)へ」と決まった文で答える
+- 悪口・個人情報の聞き出し・出品禁止物の言葉が入った質問には、決まった文で「お答えできません」と返す
+- Gemini の返事は検査してから使う:値下げの約束・最低価格に触れる言い方・プロンプトに渡していない金額が入っていたら使わず、定型文にする
+- 商品説明に書いていないことは「商品説明に記載がないため確認が必要です」と答える(Gemini にもそう指示し、定型文もそう答える)
+- 回数の制限:IP ごとに 1 分 12 回まで(超えると 429 code=too_many_clerk_requests)。サーバーのメモリで数える(インスタンスごと)
+- 無い商品は 404 code=item_not_found

@@ -1,4 +1,5 @@
 """AI 同士の価格交渉のテスト:最低価格の設定と非公開、交渉 → 合意額での購入、回数の上限、せりふ(Gemini / 定型文)。"""
+import inspect
 import json
 import re
 import time
@@ -96,8 +97,10 @@ def test_agreed_then_purchase_at_agreed_price(client, users):
     assert "min_price" not in n and "floor" not in n  # 売り手の最低価格という項目は、返り値に無い
     # 返り値の項目はこれで全部。買い手の得(上限 − 合意額)は、画面が max_price と agreed_price から出す。
     # 2 人の得の合計(上限 − 最低価格)や分け方の割合は入れない(上限を知っている買い手が、最低価格を引き算で出せる)
+    # persona(買い手 AI のキャラ。口調だけ)は 2026-12-12 に足した。省略したときは standard
     assert set(n) == {"id", "item_id", "outcome", "agreed_price", "list_price", "max_price", "rounds", "offer_id", "source", "rule",
-                      "ai_inputs", "created_at", "buyer"}
+                      "ai_inputs", "created_at", "buyer", "persona"}
+    assert n["persona"] == "standard"
     assert set(n["rounds"][0]) == {"round", "buyer_offer", "buyer_message", "seller_ask", "seller_message"}
 
     # 合意と同時に、承諾済みの交渉(offers)が合意額で作られている
@@ -803,3 +806,128 @@ def test_limits_reach_neither_the_prompt_nor_the_ai_inputs_list(client, users, m
         assert seen_by_seller["ai_inputs"] == n["ai_inputs"] and seen_by_seller["max_price"] is None
     assert len(prompts) == len(cases)
     assert ai.negotiation_inputs()["withheld"] == ["売り手の最低価格", "買い手の上限"]
+
+
+# ---------- 買い手 AI のキャラ(persona):口調だけが変わり、金額は 1 円も変わらない ----------
+PERSONAS = ("standard", "osaka", "butler", "direct")
+
+
+def _negotiate_as(client, who, item_id, max_price, persona=None):
+    body = {"max_price": max_price} if persona is None else {"max_price": max_price, "persona": persona}
+    return client.post(f"/items/{item_id}/auto-negotiate", json=body, headers=who)
+
+
+def test_persona_never_changes_a_single_yen(client, users, monkeypatch):
+    """同じ乱数の種・同じ条件で 4 キャラを流すと、各往復の提示額・合意額・成立するかが全部同じ。
+    規則(negotiation_rule.negotiate)に渡る引数は、出品価格・最低価格・上限・種の 4 つだけ(キャラは渡らない)。"""
+    calls, real = [], negotiation_rule.negotiate
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    # 合意 / 不成立 / 買い手が上限の手前で止まる / 1 往復目で合意、の 4 通り
+    cases = [(5000, 4000, 4500), (5000, 4200, 3900), (5000, 1000, 1300), (5000, 3000, 5000)]
+    seen_outcomes = set()
+    for n_case, (price, floor, ceiling) in enumerate(cases):
+        results = {}
+        for persona in PERSONAS:
+            item = _create(client, users, price=price, min_price=floor)
+            monkeypatch.setattr(negotiation_rule, "new_seed", lambda c=n_case: f"fixed-seed-{c}")
+            monkeypatch.setattr(negotiation_rule, "negotiate", spy)
+            r = _negotiate_as(client, users["bob"], item["id"], ceiling, persona)
+            monkeypatch.undo()
+            assert r.status_code == 200, r.text
+            results[persona] = r.json()
+        base = results["standard"]
+        seen_outcomes.add(base["outcome"])
+        for persona, n in results.items():
+            assert n["persona"] == persona
+            assert (n["outcome"], n["agreed_price"]) == (base["outcome"], base["agreed_price"]), persona
+            assert _amounts(n["rounds"]) == _amounts(base["rounds"]), persona  # 各往復の提示額が 1 円も変わらない
+            # 売り手のせりふはキャラで変わらない(キャラは買い手の口調だけ)
+            assert [x["seller_message"] for x in n["rounds"]] == [x["seller_message"] for x in base["rounds"]]
+        # 口調は変わる(1 往復目の買い手のせりふが、4 キャラとも違う)
+        assert len({n["rounds"][0]["buyer_message"] for n in results.values()}) == 4
+    assert seen_outcomes == {"agreed", "no_deal"}
+    assert len(calls) == len(cases) * len(PERSONAS)
+    for args, kwargs in calls:
+        assert len(args) + len(kwargs) == 4 and set(kwargs) <= {"seed"}
+        assert not any(isinstance(a, str) and a in PERSONAS for a in (*args, *kwargs.values()))
+    assert list(inspect.signature(negotiation_rule.negotiate).parameters) == ["price", "floor", "max_price", "seed"]
+
+
+def test_persona_omitted_or_unknown_is_exactly_the_old_behavior(client, users, monkeypatch):
+    """persona を送らない・standard・知らない値は、どれも今までと同じ(返り値の persona は standard、せりふは今までの定型文)。"""
+    for persona in (None, "standard", "evil-persona", ""):
+        item = _create(client, users)
+        n = _negotiate_as(client, users["bob"], item["id"], 4500, persona).json()
+        assert n["persona"] == "standard", persona
+        rounds = [{k: x[k] for k in ("round", "buyer_offer", "seller_ask")} for x in n["rounds"]]
+        assert [{k: x[k] for k in ("buyer_message", "seller_message")} for x in n["rounds"]] == \
+            ai._fallback_messages(rounds, n["agreed_price"]), persona  # キャラの引数なしの定型文と 1 字も同じ
+    assert _negotiate_as(client, users["bob"], item["id"], 4500, 123).status_code in (200, 409)  # 型が違っても 422 にせず standard
+    # 一覧(GET)は DB に保存していないので standard
+    listed = client.get(f"/items/{item['id']}/negotiations", headers=users["bob"]).json()["negotiations"]
+    assert all(x["persona"] == "standard" for x in listed)
+
+
+def test_persona_prompt_only_adds_one_tone_sentence(monkeypatch):
+    """standard のプロンプトは、キャラを足す前の入口(negotiation_messages)と 1 字も同じ。
+    ほかのキャラは、口調の指示 1 文が足されるだけで、限度を言わせない条件などは全部そのまま。"""
+    prompts = {}
+    for persona in PERSONAS:
+        monkeypatch.setattr(ai, "_ask_json", lambda prompt, p=persona, **_: prompts.__setitem__(p, prompt))
+        ai.persona_negotiation_messages("Nike running shoes", ROUNDS, "agreed", 4300, persona)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: prompts.__setitem__("old", prompt))
+    ai.negotiation_messages("Nike running shoes", ROUNDS, "agreed", 4300)
+    assert prompts["standard"] == prompts["old"] and ai._persona_tone("standard") == "" and "口調" not in prompts["old"]
+    for persona in ("osaka", "butler", "direct"):
+        tone = ai._persona_tone(persona)
+        assert tone and tone in prompts[persona] and prompts[persona].replace(tone, "") == prompts["standard"], persona
+        assert "上限" not in prompts[persona] and "最低価格" not in prompts[persona] and "予算" not in tone
+
+
+def test_persona_lines_pass_the_same_guards_as_standard():
+    """必ず守る性質(定型文。乱数の 1,500 組 × 3 キャラ):キャラの定型文も、Gemini のせりふにかける検査をそのまま通る。
+    上限・下限を言わない、「これ以上は難しい」は限度に着いた往復だけ、金額は ¥ の形、文の終わりは「。」、60 字以内。"""
+    import random
+    rnd = random.Random(12)
+    held = 0
+    for i in range(1500):
+        price = rnd.choice([300, 1500, 3000, 4000, 6500, 12000, 30000, 9_999_999])
+        floor, max_price = rnd.randrange(price // 2, price + 1, 100), rnd.randrange(100, price, 100)
+        result = negotiation_rule.negotiate(price, floor, max_price, i)
+        rounds, agreed = result["rounds"], result["agreed_price"]
+        standard = ai._fallback_messages(rounds, agreed)
+        for persona in ("osaka", "butler", "direct"):
+            messages = ai._fallback_messages(rounds, agreed, persona)
+            assert ai._valid_messages({"rounds": messages}, rounds, agreed) == messages, (persona, rounds, messages)
+            assert [m["seller_message"] for m in messages] == [m["seller_message"] for m in standard]
+            assert messages[0]["buyer_message"] != standard[0]["buyer_message"]
+            for j, (r, m, (buyer_moved, _)) in enumerate(zip(rounds, messages, ai._moved(rounds))):
+                buyer = m["buyer_message"]
+                assert len(buyer) <= ai.MESSAGE_CHARS and buyer.endswith("。") and not set(buyer) & set("?？!！円"), buyer
+                assert f"¥{r['buyer_offer']:,}" in buyer and not ai._says(buyer, ai.BUYER_LIMIT_WORDS), buyer
+                assert ai.STEP_WORD not in buyer
+                if ai._says(buyer, ai.BUYER_HOLD_WORDS):
+                    held += 1
+                    assert not buyer_moved and not ai._buyer_goes_up_later(rounds, j), (persona, rounds, buyer)
+    assert held > 20
+
+
+def test_persona_gemini_lines_get_the_same_checks(client, users, monkeypatch):
+    """キャラの口調で Gemini が書いたせりふも、検査は standard と同じ。上限をほのめかしたら使わず、そのキャラの定型文にする。"""
+    rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate([(3800, 4800), (4000, 4500), (4300, 4300)])]
+    monkeypatch.setattr(negotiation_rule, "negotiate",
+                        lambda price, floor, max_price, seed: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
+    item = _create(client, users)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: _gemini_answer(rounds, buyer="ほな{b}円でどうやろ。"))
+    n = _negotiate_as(client, users["bob"], item["id"], 4500, "osaka").json()
+    assert n["source"] == "gemini" and n["rounds"][0]["buyer_message"] == "ほな¥3,800でどうやろ。" and n["persona"] == "osaka"
+
+    item = _create(client, users)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: _gemini_answer(rounds, buyer="予算はここまでや、{b}円でどうやろ。"))
+    n = _negotiate_as(client, users["bob"], item["id"], 4500, "osaka").json()
+    assert n["source"] == "fallback" and n["agreed_price"] == 4300
+    assert n["rounds"][0]["buyer_message"] == ai._fallback_messages(rounds, 4300, "osaka")[0]["buyer_message"]
