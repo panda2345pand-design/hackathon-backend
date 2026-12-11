@@ -249,11 +249,59 @@ def test_room_full_and_rate_limit(client, users, monkeypatch):
     assert place(client, code, "2人目", 4000).status_code == 200
     r = place(client, code, "3人目", 4000)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "room_full"
+
+
+
+def test_rate_limit_per_person_and_per_ip(client, users, monkeypatch):
+    """会場の Wi-Fi で全員が同じ IP に見えても、16 人目以降が 429 にならない(人ごとに 1 分 15 回、IP ごとは 1 分 300 回)。"""
+    assert (auctions_service.RATE_LIMIT, auctions_service.IP_RATE_LIMIT, auctions_service.RATE_WINDOW_SECONDS) == (15, 300, 60.0)
+    code = make_room(client, users["alice"])["join_code"]
+    venue = {"X-Forwarded-For": "203.0.113.7"}
+    # 同じ IP から 20 人(合言葉なしの初めての入札)が入れる
+    tokens = [place(client, code, f"参加者{i}", 4000, headers=venue).json()["guest_token"] for i in range(20)]
+    assert len(set(tokens)) == 20
+    # 同じ合言葉(同じ人)は 1 分 15 回まで。ほかの人は同じ IP でも入れる
     auctions_service.reset_rate_limits()
     for _ in range(auctions_service.RATE_LIMIT):
-        place(client, code, "連打", 4000)
-    r = place(client, code, "連打", 4000)
+        assert place(client, code, "連打", 4100, token=tokens[0], headers=venue).status_code == 200
+    r = place(client, code, "連打", 4100, token=tokens[0], headers=venue)
     assert r.status_code == 429 and r.json()["detail"]["code"] == "rate_limited"
+    assert place(client, code, "となり", 4200, token=tokens[1], headers=venue).status_code == 200
+    # 会員はログインの人ごとに 1 分 15 回
+    auctions_service.reset_rate_limits()
+    for _ in range(auctions_service.RATE_LIMIT):
+        assert place(client, code, "ボブ", 4300, headers={**users["bob"], **venue}).status_code == 200
+    assert place(client, code, "ボブ", 4300, headers={**users["bob"], **venue}).status_code == 429
+    assert place(client, code, "キャロル", 4300, headers={**users["carol"], **venue}).status_code == 200
+    # IP ごとの上限(既定 300 回。ここでは 5 回にして確かめる)は、人が違っても効く。別の IP は止まらない
+    auctions_service.reset_rate_limits()
+    monkeypatch.setattr(auctions_service, "IP_RATE_LIMIT", 5)
+    for i in range(5):
+        assert place(client, code, f"同じIP{i}", 4000, token=tokens[2 + i], headers=venue).status_code == 200
+    r = place(client, code, "同じIP5", 4000, token=tokens[7], headers=venue)
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "rate_limited"
+    assert place(client, code, "別の場所", 4000, token=tokens[8], headers={"X-Forwarded-For": "198.51.100.9"}).status_code == 200
+
+
+def test_member_room_refuses_demo_bots(client, users, item):
+    """お金が動く部屋(member)に仕込みの代理人は入れない(本物の買い手の落札額を押し上げる、さくら入札になる)。"""
+    r = client.post("/auctions", json={**ROOM, "item_id": item["id"], "mode": "member", "seed_demo_bots": True},
+                    headers=users["alice"])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "demo_bots_guest_only"
+    assert "体験モード" in r.json()["detail"]["message"]
+    db = SessionLocal()
+    try:
+        assert db.query(Auction).filter_by(mode="member").count() == 0  # 部屋も作られない
+    finally:
+        db.close()
+    # member の部屋の参加者は、だれも is_demo_bot にならない(入札の入口からは仕込みを作れない)
+    code = make_room(client, users["alice"], item_id=item["id"], mode="member")["join_code"]
+    place(client, code, "ボブ", 6000, headers=users["bob"])
+    parts = client.get(f"/auctions/{code}").json()["participants"]
+    assert [(p["nickname"], p["is_demo_bot"]) for p in parts] == [("ボブ", False)]
+    # 体験モードでは今までどおり使え、返り値の参加者に is_demo_bot: true が付く
+    guest = make_room(client, users["alice"], seed_demo_bots=True)["join_code"]
+    assert all(p["is_demo_bot"] for p in client.get(f"/auctions/{guest}").json()["participants"])
 
 
 def test_short_guest_token_is_replaced(client, users):

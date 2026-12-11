@@ -32,7 +32,10 @@ from app.services import items as items_service
 from app.services.ai import check_rules
 
 MAX_PARTICIPANTS = 60
-RATE_LIMIT, RATE_WINDOW_SECONDS = 15, 60.0  # 同じ IP からの入札は 1 分 15 回まで
+# 入札の回数制限(1 分あたり)。人ごと(会員 = ログインの人、ゲスト = 合言葉)は 15 回、IP ごとは 300 回。
+# はじめは IP ごとに 15 回だけだった。会場の Wi-Fi では全員が同じ IP に見えるので、16 人目から 429 になっていた(FE レビュー指摘 3)。
+# 合言葉を持たない初めての入札は人を見分けられないので、IP ごとの 300 回と満員(MAX_PARTICIPANTS)だけで止める
+RATE_LIMIT, IP_RATE_LIMIT, RATE_WINDOW_SECONDS = 15, 300, 60.0
 STUCK_SECONDS = 20  # closing のままこれだけたったら、締め処理が落ちたとみなして定型文で締め直す
 LIST_LIMIT = 10
 MIN_GUEST_TOKEN_CHARS = 20  # これより短い合言葉は当て推量で他人の入札を上書きできるので受け取らず、新しく発行する
@@ -72,18 +75,19 @@ def hash_token(token: str) -> str:
 
 
 def reset_rate_limits() -> None:
-    """テスト用:IP ごとの回数を空にする。"""
+    """テスト用:人ごと・IP ごとの回数を空にする。"""
     with _rate_lock:
         _rate.clear()
 
 
-def _check_rate(ip: str) -> None:
+def _check_rate(key: str, limit: int) -> None:
+    """key = "ip:…" / "user:…" / "token:…"。直近 RATE_WINDOW_SECONDS 秒の回数が limit に届いていたら 429。"""
     t = time.monotonic()
     with _rate_lock:
-        q = _rate.setdefault(ip, deque())
+        q = _rate.setdefault(key, deque())
         while q and t - q[0] > RATE_WINDOW_SECONDS:
             q.popleft()
-        if len(q) >= RATE_LIMIT:
+        if len(q) >= limit:
             raise TooManyRequests("入札が多すぎます。少し待ってからもう一度どうぞ", "rate_limited")
         q.append(t)
         if len(_rate) > 10_000:  # 古い IP を捨てて、メモリを使い続けない
@@ -122,6 +126,9 @@ def create(db: Session, user: User, item_id: str | None, title: str, description
            start_price: int, reserve_price: int, duration_seconds: int, mode: str, seed_demo_bots: bool) -> Auction:
     if reserve_price < start_price:
         raise Unprocessable("最低落札価格は開始価格以上にしてください", "invalid_reserve")
+    if seed_demo_bots and mode == MODE_MEMBER:
+        # 本当にお金が動く部屋に仕込みの代理人が入ると、本物の買い手の落札額を押し上げる(さくら入札と同じ)。体験モードだけにする
+        raise Unprocessable("仕込みの AI 代理人は、体験モード(お金が動かない部屋)でだけ使えます", "demo_bots_guest_only")
     title, description = title.strip(), description.strip()
     _check_words(title, description)
     ai_market_price = None
@@ -145,7 +152,7 @@ def create(db: Session, user: User, item_id: str | None, title: str, description
 
 
 def _seed_bots(db: Session, auction: Auction) -> None:
-    """仕込みの 3 人。上限は 100 円単位(人と同じ規則で戦う)。入った時刻は 1 秒ずつずらす(同額のときの順番を決めておく)。"""
+    """仕込みの 3 人(体験モードの部屋だけ。create で member を断っている。is_demo_bot=True の入札を作るのはここだけ)。上限は 100 円単位(人と同じ規則で戦う)。入った時刻は 1 秒ずつずらす(同額のときの順番を決めておく)。"""
     for i, (nickname, persona, note, (lo, hi)) in enumerate(DEMO_BOTS):
         cap = auction_rule.ceil100(int(auction.reserve_price * _rng.uniform(lo, hi)))
         repo.add(db, new_auction_bid(auction.id, nickname, persona, note, max(100, cap), is_demo_bot=True,
@@ -156,7 +163,12 @@ def _seed_bots(db: Session, auction: Auction) -> None:
 def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname: str, cap: int, persona: str,
               note: str, guest_token: str | None) -> tuple[AuctionBid, str, bool]:
     """返り値は (入札, 本人に返す合言葉, 上書きしたか)。同じ合言葉(member は同じ会員)なら締切まで何度でも上書きできる。"""
-    _check_rate(ip)
+    _check_rate(f"ip:{ip}", IP_RATE_LIMIT)
+    token = guest_token if guest_token and len(guest_token) >= MIN_GUEST_TOKEN_CHARS else None
+    if user:
+        _check_rate(f"user:{user.id}", RATE_LIMIT)
+    elif token:
+        _check_rate(f"token:{hash_token(token)}", RATE_LIMIT)
     a = get(db, join_code)
     if a.status != AUCTION_OPEN or _now() >= a.entry_closes_at:
         raise Conflict("この競りは締め切りました", "auction_closed")
@@ -170,7 +182,6 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
         raise Unprocessable("ニックネームを入れてください", "invalid_nickname")
     _check_words(nickname, note)
     persona = auction_ai.persona_or_standard(persona)
-    token = guest_token if guest_token and len(guest_token) >= MIN_GUEST_TOKEN_CHARS else None
 
     existing = repo.bid_by_user(db, a.id, user.id) if a.mode == MODE_MEMBER else (
         repo.bid_by_token(db, a.id, hash_token(token)) if token else None)

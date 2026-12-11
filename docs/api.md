@@ -476,6 +476,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - `reserve_price < start_price` は 422 `invalid_reserve`。商品名・説明に禁止語があれば 422 `prohibited`
 - `item_id` を付けるときは、自分が出品した売れていない商品だけ(他人の商品は 403 `not_seller`、売り切れは 409 `sold`)。`ai_market_price` はその商品の価格予測(無ければ null)
 - `seed_demo_bots: true` で仕込みの AI 代理人 3 人(`アキラ(執事)`/`みさき(大阪)`/`たかし(マニア)`)が入る。上限は最低落札価格の 0.85〜1.35 倍に乱数でばらす(100 円単位)
+  体験モード(guest)だけ。`mode: "member"`(お金が動く)と一緒に送ると 422 `demo_bots_guest_only`(本物の買い手の落札額を押し上げるさくら入札になるため)。参加者の `is_demo_bot` が true になるのは仕込みの 3 人だけ
 - `sales_pitch` は Gemini(10 秒であきらめて定型文。部屋を作るときに 1 回)
 - 返り値:`{id, join_code(6桁), title, image_url, start_price, ai_market_price, sales_pitch, mode, status, entry_closes_at, server_now, created_by_me}`
 
@@ -498,7 +499,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 入力 `{nickname(1..20), cap(100円単位), persona?, note?(0..60), guest_token?}` → 200 `{bid_id, guest_token, nickname, persona, cap, updated}`
 - 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。4 種以外の `persona` は `standard`
 - 締切後は 409 `auction_closed`。満員(60 人。仕込みの 3 人を含む)は 409 `room_full`。禁止語・悪口は 422 `prohibited`
-- 同じ IP から 1 分 15 回まで(超えると 429 `rate_limited`。IP は `X-Forwarded-For` の最後の値)
+- 回数制限:人ごと(会員はログインの人、ゲストは `guest_token`)に 1 分 15 回、同じ IP からは 1 分 300 回まで(超えると 429 `rate_limited`。IP は `X-Forwarded-For` の最後の値)。会場の Wi-Fi で全員が同じ IP に見えても止まらないように、IP ごとの上限を広くしてある。`guest_token` を持たない初めての入札は、IP ごとの上限と満員(60 人)だけで止める
 - member:未ログインは 401、部屋を作った本人は 403 `own_auction`
 
 ### `GET /auctions/{join_code}/me`(ヘッダー `X-Auction-Token: <guest_token>` か、会員の Authorization)
