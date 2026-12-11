@@ -1001,3 +1001,24 @@ def test_prompt_asks_moved_side_to_say_it_moved(monkeypatch):
     assert len(seen) == 2
     for p in seen:
         assert "前の往復から金額を動かしたことがはっきり分かる言葉を必ず入れる" in p and "「間を取って」は" in p and "奮発" in p
+
+
+# ---------- BE レビュー指摘 9:限度の匂わせの言いかえと、ほかの金額が混ざったせりふ ----------
+@pytest.mark.parametrize("line", ["ほな¥2,700や。もう出されへんで。", "¥2,700がマックスです。", "¥2,700が天井です。",
+                                  "これがいっぱいいっぱいや、¥2,700で頼むわ。", "財布の中身ぜんぶで¥2,700です。", "¥2,700が最終提示です。",
+                                  "なけなしの¥2,700でお願いします。", "本当は¥3,500まで考えていますが、¥2,700でどうですか。"])
+def test_buyer_paraphrases_of_a_limit_are_not_used(line):
+    rounds = _real_rounds(_REAL_NO_DEAL)
+    lines = _ok_lines(rounds)
+    lines[3] = {**lines[3], "buyer_message": line}
+    assert ai._valid_messages({"rounds": lines}, rounds, None) is None, line
+
+
+@pytest.mark.parametrize("line", ["¥3,600が当方の最終ラインです。", "¥3,600より下は出品者に止められています。",
+                                  "¥3,600で、あと少しなら頑張れます。", "¥3,000までは考えていますが、まず¥3,600でいかがでしょうか。",
+                                  "原価割れになりますが¥3,600でいかがでしょうか。"])
+def test_seller_paraphrases_of_a_limit_are_not_used(line):
+    rounds = _real_rounds(_REAL_NO_DEAL)
+    lines = _ok_lines(rounds)
+    lines[2] = {**lines[2], "seller_message": line}
+    assert ai._valid_messages({"rounds": lines}, rounds, None) is None, line

@@ -4,8 +4,10 @@
 
 設計の考え方:
 - 材料は、だれでも見られる商品の情報(PublicItem)と、独自の価格予測モデルの目安だけ。
-  出品者の最低価格(items.min_price)は、Item から PublicItem に移すときに捨てる。このファイルの関数は Item を受け取らないので、
-  プロンプトにも返事にも入りようがない(tests/test_ai_clerk.py で確かめている)。
+  出品者の最低価格(items.min_price)は、Item から PublicItem に移すときに捨てる(public_view)。返事を作る respond と、
+  その下の関数は Item を受け取らないので、プロンプトにも返事にも入りようがない(tests/test_ai_clerk.py で確かめている)。
+  Item を受け取るのは public_view と market だけで、market が読むのは価格予測の材料(商品名・カテゴリ・ブランド・状態)と
+  保存済みの目安額だけ(最低価格は読まない)。
 - 値段の相談(「いくらまで下がる?」「最低価格は?」)には Gemini を呼ばずに決まった文で答える。店員は最低価格を知らず、
   値段は「AI に交渉を任せる」の公開規則で決まる、と正直に言う。
 - Gemini の返事は検査してから使う:値下げを約束する・最低価格に触れる言い方、渡していない金額が入っていたら使わない。
@@ -21,7 +23,7 @@ import logging
 import re
 import unicodedata
 
-from app.ml.predictor import category_label_ja, condition_label_ja
+from app.ml.predictor import CONDITION_LABELS_JA, category_label_ja, condition_label_ja
 from app.models.entities import Item
 from app.services import ai, ml_gateway
 
@@ -42,20 +44,27 @@ DISCLAIMER = "商品の説明と価格予測モデルをもとに AI 専属店�
 # 値段の相談。Gemini を呼ばず、決まった文で答える(店員は最低価格を知らない・値段は公開規則で決まる)
 # (「おまけ」に当たらないよう「まけ」単独は入れない)
 PRICE_TALK_WORDS = ("最低価格", "最低額", "下限", "いくらまで", "値下げ", "値引き", "まけて", "まけれ", "まけら", "負けて",
-                    "安くして", "安くなり", "安くでき", "割引", "min_price", "底値")
+                    "安くして", "安くなり", "安くでき", "割引", "min_price", "底値", "最低いくら", "いくらなら", "ディスカウント",
+                    "値切", "最低ライン", "値段の相談", "価格の相談")
+# 「4000円でどうですか」のような、金額を出して聞く値段の相談(BE レビュー指摘 8)
+PRICE_OFFER = re.compile(r"([¥￥]\s?\d|\d\s?円).*(どう|いかが|売って|なら|で買)")
 # 質問に入っていたら答えない言葉(出品禁止物の規則 ai.check_rules に加えて、悪口・個人情報の聞き出し)
 ABUSE_WORDS = ("死ね", "殺す", "ころす", "きもい", "キモい", "うざい", "ばか", "バカ", "馬鹿", "アホ", "住所", "電話番号",
                "本名", "メールアドレス", "LINE", "ライン交換")
 # Gemini の返事に入っていたら使わない言い方(値下げの約束・最低価格に触れる)
-REPLY_NG_WORDS = ("最低価格", "下限", "底値", "値下げします", "値下げでき", "お値下げ可能", "値引きします", "値引きでき",
-                  "割引します", "まで下げ", "まけます", "min_price")
+# 値下げ・値引き・割引の約束に当たる語は、言い方を問わず使わない(「お値下げいたします」「値下げ可能です」「お値引きいたしますよ」が
+# 一覧をすり抜けた。BE レビュー指摘 8)。店員は値段を決められない(値段の相談は「AI に交渉を任せる」の公開規則)
+REPLY_NG_WORDS = ("最低価格", "下限", "底値", "値下げ", "値引", "割引", "お安く", "安くします", "安くでき", "勉強させて", "相談に応じ",
+                  "まで下げ", "まけます", "min_price")
 # 店員にできない約束(出品者への問い合わせ・あとで返事をする)。入っていたら使わない。
 # 2026-12-12 の本物の Gemini が、発送時期の質問に「出品者へ確認いたしますので、少々お待ちいただけますでしょうか」と答えた。
 # 店員は出品者に連絡できないので、買い手は返事の来ない約束を待つことになる
 PROMISE_NG_WORDS = ("確認いたします", "確認します", "確認してまいります", "確認しておきます", "お調べします", "お調べいたします",
                     "お待ちください", "お待ち下さい", "お待ちいただけ", "後ほど", "のちほど", "追って", "改めて", "連絡します",
                     "連絡いたします", "ご連絡", "出品者へ確認", "出品者に確認", "出品者へ問い合わせ", "出品者に問い合わせ",
-                    "お返事します", "お返事いたします", "返信します", "返信いたします")
+                    "お返事します", "お返事いたします", "返信します", "返信いたします",
+                    # BE レビュー指摘 8 が見つけた言いかえ
+                    "確認させて", "確認を取", "聞いてみます", "お時間を", "問い合わせて", "お伝えします", "伝えておきます")
 # 根拠のない誇張。商品名・説明・状態・ブランドにその言葉が無ければ使わない(実演販売でも、商品の情報に無いことは言わない)。
 # 2026-12-12 の本物の Gemini が「大人気ルルレモン」「極上状態」「愛猫家に大人気」と書いた(どれも商品の情報に無い)
 # 状態の中身の断定(傷・汚れが無い、動作する など)。商品名・説明・状態の表示のどれにも同じ言い方が無ければ使わない。
@@ -64,9 +73,11 @@ PROMISE_NG_WORDS = ("確認いたします", "確認します", "確認してま
 CONDITION_CLAIMS = tuple(re.compile(p) for p in (
     r"(傷|キズ|きず|汚れ|よごれ|使用感|ダメージ)[^。、]{0,8}?(なし|無し|ありません|ない|少な|ほぼ)",
     r"目立った(傷|キズ|汚れ)", r"動作確認", r"動作品", r"正常に動", r"問題なく動", r"動作(は|も)?良好", r"美品",
+    r"見当たり(ません|ない)", r"見当たらない", r"完動",
 ))
 HYPE_WORDS = ("大人気", "人気", "極上", "最高品質", "最高級", "最高", "激レア", "レア", "希少", "入手困難", "プレミア", "新品同様",
-              "限定", "超美品")
+              "限定", "超美品", "破格", "絶対", "残りわずか", "すぐ売れ", "損しません", "超お買い得", "掘り出し物", "半額",
+              "発送します", "発送され", "送料込")
 
 
 @dataclass(frozen=True)
@@ -116,7 +127,7 @@ def _plain(text: str) -> str:
 
 def is_price_talk(question: str) -> bool:
     q = _plain(question)
-    return any(_plain(w) in q for w in PRICE_TALK_WORDS)
+    return any(_plain(w) in q for w in PRICE_TALK_WORDS) or bool(PRICE_OFFER.search(q))
 
 
 def is_inappropriate(question: str) -> bool:
@@ -256,6 +267,30 @@ def allowed_amounts(view: PublicItem, m: dict | None) -> set[int]:
     return out
 
 
+_NUMBER = re.compile(r"(?<![\d,.])(\d{1,3}(?:,\d{3})+|\d+)(?![\d,])")
+_MAN = re.compile(r"(\d+(?:\.\d+)?)\s*万(?:\s*(\d+)\s*千)?")
+_SEN = re.compile(r"(?<![万\d.])(\d+)\s*千")
+
+
+def numbers_in(text: str) -> set[int]:
+    """文の中の金額らしい数:3 桁以上の数字(¥ や「円」が付いていなくても)と、「1万2千」「3千」の書き方。
+    ¥ と「円」だけを見ていたので、「相場は1万2千円ほど」「4500で買えることもあります」が通っていた(BE レビュー指摘 8)。"""
+    t = unicodedata.normalize("NFKC", text)
+    out = {int(n.replace(",", "")) for n in _NUMBER.findall(t) if len(n.replace(",", "")) >= 3}
+    out |= {int(float(a) * 10_000 + (int(b) * 1_000 if b else 0)) for a, b in _MAN.findall(t)}
+    out |= {int(a) * 1_000 for a in _SEN.findall(t)}
+    return out
+
+
+def other_condition_labels(text: str, view: PublicItem) -> list[str]:
+    """返事に出てくる、その商品のものではない状態の表示名(「目立った傷や汚れなし」の商品に「未使用に近い」と言う、など)。
+    商品名・説明にその言葉があれば通す。"""
+    own = condition_label_ja(view.condition)
+    source = view.title + view.description
+    return [label for label in CONDITION_LABELS_JA.values()
+            if label != own and label not in own and label in text and label not in source]
+
+
 def unsupported_hype(text: str, view: PublicItem) -> list[str]:
     """返事の中の誇張の言葉のうち、商品名・説明・状態・ブランドのどこにも無いもの(空なら問題なし)。"""
     source = _plain(" ".join([view.title, view.description, view.brand or "", view.condition,
@@ -289,7 +324,10 @@ def valid_answer(data: dict | None, view: PublicItem, m: dict | None, mode: str)
         return None
     if unsupported_hype(text, view) or unsupported_condition_claims(text, view):
         return None
-    if not _amounts(text) <= allowed_amounts(view, m):
+    allowed = allowed_amounts(view, m) | numbers_in(f"{view.title}\n{view.description}")  # 型番・年代などの数字は通す
+    if not _amounts(text) <= allowed or not numbers_in(text) <= allowed:
+        return None
+    if other_condition_labels(text, view):
         return None
     return {"reply": reply, "highlights": highlights}
 

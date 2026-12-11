@@ -468,21 +468,27 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - **勝者の上限はどこにも返さない**。負けた人の上限は、時計が降りた価格(`events[].price`・`second_highest_cap`)として見える(競りの性質上、隠せない)。
   同額で決着したときだけは、落札額 = 勝者の上限になる(規則の性質)。
 - **最低落札価格(`reserve_price`)はどの出力にも入れない**(作った本人にも返さない)。
+  ただし値そのものは、規則の性質で分かることがある:入札が 1 人のときと、2 番目の上限が最低落札価格に届かなかったときは、
+  落札額 = 最低落札価格(100 円単位に切り上げ)になる。不成立のときは、いちばん高かった人の上限も「降りた価格」として出る。どちらも漏れではなく規則の形。
 - 上限(`cap`)を返すのは、入れた本人への `POST …/bids` と `GET …/me` だけ。
 - ゲストの合言葉(`guest_token`)は SHA-256 の値だけを DB に保存する。20 文字未満の合言葉が送られてきたら使わずに新しく発行する。
 
 ### `POST /auctions`(認証必須)→ 201
 入力 `{item_id?, title(1..80), description?(0..400), image_url?, start_price, reserve_price, duration_seconds(30..300, 既定 90), mode("guest"|"member", 既定 guest), seed_demo_bots(既定 false)}`
 - `reserve_price < start_price` は 422 `invalid_reserve`。商品名・説明に禁止語があれば 422 `prohibited`
+- **`mode: "member"`(本番購入モード)は、環境変数 `AUCTION_MEMBER_MODE=true` のときだけ**。既定(false)では 422 `member_mode_unavailable`「本番購入モードの競りは準備中です」。
+  Demo Day は体験モード(guest)だけにする:落札額が出品価格を超える・先に AI 交渉で合意した金額と二重になる・途中で売れたときの扱いが、まだ決まっていないため
 - `item_id` を付けるときは、自分が出品した売れていない商品だけ(他人の商品は 403 `not_seller`、売り切れは 409 `sold`)。`ai_market_price` はその商品の価格予測(無ければ null)
 - `seed_demo_bots: true` で仕込みの AI 代理人 3 人(`アキラ(執事)`/`みさき(大阪)`/`たかし(マニア)`)が入る。上限は最低落札価格の 0.85〜1.35 倍に乱数でばらす(100 円単位)
   体験モード(guest)だけ。`mode: "member"`(お金が動く)と一緒に送ると 422 `demo_bots_guest_only`(本物の買い手の落札額を押し上げるさくら入札になるため)。参加者の `is_demo_bot` が true になるのは仕込みの 3 人だけ
-- `sales_pitch` は Gemini(10 秒であきらめて定型文。部屋を作るときに 1 回)
+- `sales_pitch` は Gemini(5 秒であきらめて定型文。部屋を作るときに 1 回。10 秒待っても実測で間に合わなかったので、ボタンを長く止めないことを優先)。
+  商品名・説明に無い誇張・断定(「激レア」「新品同様」「保証付き」など)と、知らない金額が入っていたら定型文
 - 返り値:`{id, join_code(6桁), title, image_url, start_price, ai_market_price, sales_pitch, mode, status, entry_closes_at, server_now, created_by_me}`
 
 ### `GET /auctions/active`(認証なし)
 `{"auctions": [{join_code, title, image_url, start_price, mode, status, participant_count, entry_closes_at, server_now}]}`。
 開催中(締切の近い順)を先に、次に締めた部屋の新しい順で最大 10 件。
+締切を過ぎたのにだれも GET せず `open` のまま残った部屋は、開催中に数えない(一覧の先頭を占めないように)。その部屋は、だれかが GET したときに締まる。
 
 ### `GET /auctions/{join_code}`(認証なし。付ければ `created_by_me` が決まる)
 共通契約 2-3 の形。`participants[]` は `{bid_id, nickname, persona, note, is_demo_bot, joined_at}`(上限は無い)。`status != "closed"` のとき `result` は null。
@@ -492,14 +498,19 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
   `closing` のまま 20 秒たったら(締めていたリクエストが落ちた)、次の GET が定型文で締め直す。
 - `result.events[].kind`:`drop`(降りた。上限の低い順)/`final_duel`(残り 2 人になった)/`sold`(落札)/`no_sale`(不成立。最後の 1 件)。
   `at_ms` は演出の時刻(開始価格から落札額まで 14〜18 秒)。`line` はキャラの口調のせりふ(Gemini。だめなら定型文)
-- `result.commentary` は実況 2 行。`result.source` は `gemini | fallback`(せりふの出どころ。金額は関係ない)
+- `result.commentary` は実況 2 行。`result.source` は `gemini | fallback`(せりふの出どころ。金額は関係ない)。
+  定型文の 2 行目は事実どおり:2 番目の上限で決まったときだけ「2番目に高い上限で決まりました」、入札が 1 人・2 番目が最低落札価格に届かないときは「最低落札価格で落札」、不成立は「また挑戦してください!」。
+  Gemini のせりふ・実況は、「上限」「最低落札」「サクラ」などの言葉、悪口、知らない金額(「1万円」「5千円」の書き方も含む)があれば全部を定型文にする
+- 演出(`events[].at_ms`)は最長 18 秒。同じ上限の人が多くても、順番を保ったまま 18 秒に縮める
 - Gemini の返事は、知らない金額(3 桁以上の数字で、画面に出ている価格以外)・長すぎ・禁止語が 1 つでもあれば全部捨てて定型文にする
 
 ### `POST /auctions/{join_code}/bids`(guest は認証なし、member は認証必須)
 入力 `{nickname(1..20), cap(100円単位), persona?, note?(0..60), guest_token?}` → 200 `{bid_id, guest_token, nickname, persona, cap, updated}`
 - 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。4 種以外の `persona` は `standard`
-- 締切後は 409 `auction_closed`。満員(60 人。仕込みの 3 人を含む)は 409 `room_full`。禁止語・悪口は 422 `prohibited`
-- 回数制限:人ごと(会員はログインの人、ゲストは `guest_token`)に 1 分 15 回、同じ IP からは 1 分 300 回まで(超えると 429 `rate_limited`。IP は `X-Forwarded-For` の最後の値)。会場の Wi-Fi で全員が同じ IP に見えても止まらないように、IP ごとの上限を広くしてある。`guest_token` を持たない初めての入札は、IP ごとの上限と満員(60 人)だけで止める
+- 締切後は 409 `auction_closed`。締めと同時に届いて、締めが先に通った入札も 409 `auction_closed`(200 を返したのに結果に入らない、を起こさない。入札を書く直前に部屋の行へ書き込みをかけて、締めと順番を付ける)。
+  満員(60 人。仕込みの 3 人を含む)は 409 `room_full`。同じ会員の 2 本目(同時に届いたもの)は 409 `duplicate_bid`(DB の UNIQUE `(auction_id, user_id)`)
+- ニックネーム・ひとことは、悪口と個人情報(メールアドレス・電話番号など)だけを 422 `prohibited` で弾く(出品禁止物の規則は使わない。「子猫のために!」は通る)
+- 回数制限:人ごと(会員はログインの人、ゲストは `guest_token`)に 1 分 15 回、同じ IP からは 1 分 300 回まで(超えると 429 `rate_limited`。IP は `X-Forwarded-For` の最後の値)。会場の Wi-Fi で全員が同じ IP に見えても止まらないように、IP ごとの上限を広くしてある。`guest_token` を持たない初めての入札(新しい席)は、IP ごとに 1 分 60 回まで(1 台が数秒で席を全部取るのを遅らせる。会場の全員が同じ IP でも満員まで入れる数)
 - member:未ログインは 401、部屋を作った本人は 403 `own_auction`
 
 ### `GET /auctions/{join_code}/me`(ヘッダー `X-Auction-Token: <guest_token>` か、会員の Authorization)
@@ -566,7 +577,8 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
   分からないことは「商品説明に書かれていません。購入前に確かめたいことは、「価格交渉する」のメッセージ欄で出品者に聞けます。」の形で案内する
 - Gemini の返事は検査してから使う:値下げの約束・最低価格に触れる言い方・プロンプトに渡していない金額が入っていたら使わず、定型文にする
 - 商品説明に書いていないことは「商品説明に記載がないため確認が必要です」と答える(Gemini にもそう指示し、定型文もそう答える)
-- 回数の制限:IP ごとに 1 分 12 回まで(超えると 429 code=too_many_clerk_requests)。サーバーのメモリで数える(インスタンスごと)
+- 回数の制限:人ごと(ログインしていればその人、していなければ IP + 商品)に 1 分 12 回、IP ごとに 1 分 300 回まで(超えると 429 code=too_many_clerk_requests)。サーバーのメモリで数える(インスタンスごと)。
+  会場の Wi-Fi で全員が同じ IP に見えても、発表者の画面が止まらないようにするため
 - 無い商品は 404 code=item_not_found
 
 

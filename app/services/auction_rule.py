@@ -69,6 +69,11 @@ def _times(prices: list[int], start_price: int, top_price: int, total_ms: int) -
         t = max(t, last + gap)
         out.append(t)
         last = t
+    # 同じ価格の人が多いと、間をあけた分だけ end を越える(60 人が全員同じ上限なら 33 秒になっていた。BE レビュー指摘 16)。
+    # 越えたら、順番を保ったまま FIRST_MS〜end に縮める
+    if out and out[-1] > end:
+        over = out[-1] - FIRST_MS
+        out = [FIRST_MS + (t - FIRST_MS) * (end - FIRST_MS) // over for t in out]
     return out
 
 

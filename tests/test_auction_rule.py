@@ -164,3 +164,23 @@ def test_why_caps_must_be_100_yen_units():
     honest = R.utility(5000, "b0", [bid(0, 5000), other], 1000, 1000)
     lied = R.utility(5000, "b0", [bid(0, 4060), other], 1000, 1000)
     assert (honest, lied) == (900, 940)
+
+
+def test_many_equal_caps_still_fit_the_show_length():
+    """BE レビュー指摘 16:60 人が全員同じ上限でも、演出は MAX_SHOW_MS に収まり、時刻は前後しない。"""
+    bids = [R.Bid(f"b{i:02d}", f"人{i}", "standard", 5000, i) for i in range(60)]
+    r = R.run(bids, 3000, 4000)
+    times = [e["at_ms"] for e in r["events"]]
+    assert times == sorted(times) and times[-1] <= R.MAX_SHOW_MS - R.LAST_GAP_MS and times[0] >= R.FIRST_MS
+
+
+def test_persona_mix_does_not_change_money():
+    """BE レビュー指摘 18(c):キャラの組み合わせを変えても、勝者・落札額・降りる順は同じ(キャラは並べ替えに使わない)。"""
+    import itertools
+    caps = [(4400, 1), (8700, 2), (6200, 3), (6200, 4)]
+    base = None
+    for personas in itertools.product(("standard", "osaka", "butler", "direct"), repeat=4):
+        r = R.run([R.Bid(f"b{i}", f"人{i}", p, c, t) for i, ((c, t), p) in enumerate(zip(caps, personas))], 3000, 3700)
+        key = (r["winner_bid_id"], r["final_price"], [(e["kind"], e["bid_id"], e["price"], e["at_ms"]) for e in r["events"]])
+        base = base or key
+        assert key == base

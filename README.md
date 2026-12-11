@@ -433,6 +433,7 @@ python -m scripts.backfill_min_price --dry-run  # すでにあるデモ商品の
 | `GEMINI_MODEL` | 使う Gemini のモデル名 |
 | `CORS_ORIGINS` / `CORS_ORIGIN_REGEX` | 画面のオリジンの許可 |
 | `SEED_ON_EMPTY` | `true` のとき、起動時に商品が 1 件も無ければデモデータを入れる |
+| `AUCTION_MEMBER_MODE` | `true` のときだけ、ライブ競りの本番購入モード(`mode: "member"`)の部屋を作れる。既定 `false`(Demo Day は体験モードだけ) |
 | `PUBLIC_BASE_URL` | 写真の URL の先頭に使う、このバックエンドの公開 URL(本番は `https://…`)。空ならリクエストが届いた URL を使う |
 
 ## DB のマイグレーション(Alembic)

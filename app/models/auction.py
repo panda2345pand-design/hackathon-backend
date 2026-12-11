@@ -9,12 +9,15 @@ ID と作成日時は、この層の生成関数 new_auction / new_auction_bid �
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.mysql import DATETIME as MYSQL_DATETIME
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 from app.models.entities import _new_id, _now
 
 AUCTION_OPEN, AUCTION_CLOSING, AUCTION_CLOSED = "open", "closing", "closed"
+# 入札の時刻。同額のときは早い人が勝つので、MySQL でもマイクロ秒まで持つ(ふつうの DATETIME は秒まで。BE レビュー指摘 13)
+PRECISE_DATETIME = DateTime().with_variant(MYSQL_DATETIME(fsp=6), "mysql")
 MODE_GUEST, MODE_MEMBER = "guest", "member"
 
 
@@ -59,12 +62,13 @@ class AuctionBid(Base):
     note: Mapped[str] = mapped_column(String(60))
     cap: Mapped[int] = mapped_column(Integer)  # 上限。本人の /me にしか返さない
     is_demo_bot: Mapped[bool] = mapped_column(Boolean)
-    created_at: Mapped[datetime] = mapped_column(DateTime)  # 同額のときは早い人が勝つ。上書きしても変えない
+    created_at: Mapped[datetime] = mapped_column(PRECISE_DATETIME)  # 同額のときは早い人が勝つ。上書きしても変えない
     updated_at: Mapped[datetime] = mapped_column(DateTime)
 
     __table_args__ = (
         UniqueConstraint("auction_id", "guest_token_hash", name="uq_auction_bids_token"),
-        Index("ix_auction_bids_auction_user", "auction_id", "user_id"),
+        # member の部屋で、同じ会員の入札が同時に 2 本届いても 1 席だけにする(ゲストは user_id が NULL なので重ならない。BE レビュー指摘 4)
+        UniqueConstraint("auction_id", "user_id", name="uq_auction_bids_user"),
     )
 
 

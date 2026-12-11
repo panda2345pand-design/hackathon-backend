@@ -12,6 +12,7 @@
 """
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -21,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.errors import Conflict, Forbidden, NotFound, TooManyRequests, Unauthorized, Unprocessable
 from app.models.auction import (AUCTION_CLOSED, AUCTION_CLOSING, AUCTION_OPEN, MODE_MEMBER, Auction, AuctionBid,
                                 new_auction, new_auction_bid)
@@ -36,12 +38,20 @@ MAX_PARTICIPANTS = 60
 # はじめは IP ごとに 15 回だけだった。会場の Wi-Fi では全員が同じ IP に見えるので、16 人目から 429 になっていた(FE レビュー指摘 3)。
 # 合言葉を持たない初めての入札は人を見分けられないので、IP ごとの 300 回と満員(MAX_PARTICIPANTS)だけで止める
 RATE_LIMIT, IP_RATE_LIMIT, RATE_WINDOW_SECONDS = 15, 300, 60.0
+# 合言葉を持たない初めての入札(= 新しい席)は、IP ごとに 1 分 60 回まで。会場の全員が同じ IP でも満員(60 人)まで入れる数で、
+# 1 台が数秒で残りの席を全部取ることは止める(BE レビュー指摘 11)
+NEW_SEAT_IP_RATE_LIMIT = 60
 STUCK_SECONDS = 20  # closing のままこれだけたったら、締め処理が落ちたとみなして定型文で締め直す
 LIST_LIMIT = 10
 MIN_GUEST_TOKEN_CHARS = 20  # これより短い合言葉は当て推量で他人の入札を上書きできるので受け取らず、新しく発行する
 OFFER_MESSAGE = "AI ライブ競りで落札しました"
-# 会場の大画面に出るので、ニックネームとひとことには出品禁止の言葉(check_rules)に加えて、悪口も弾く(代表例だけ)
-NG_WORDS = ("死ね", "殺す", "キモい", "うざい", "バカ", "fuck", "shit")  # 「ばかり」など普通の言葉に当たる平仮名は入れない
+# 会場の大画面に出るので、ニックネームとひとことは悪口と個人情報を弾く(代表例だけ)。
+# 出品禁止物の規則(check_rules)は使わない:「子猫のために!」「現金で払うで」まで 422 になっていた(BE レビュー指摘 15)。
+# 部屋の商品名・説明は出品と同じなので、出品禁止物の規則も使う(_check_words)
+NG_WORDS = ("死ね", "しね", "殺す", "ころす", "キモい", "きもい", "うざい", "バカ", "fuck", "shit")  # 「ばかり」に当たる「ばか」は入れない
+PERSONAL_PATTERNS = (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),           # メールアドレス
+                     re.compile(r"0\d{1,4}-?\d{1,4}-?\d{3,4}"),           # 電話番号
+                     re.compile(r"住所|電話番号|LINE\s*ID", re.IGNORECASE))
 
 # 仕込みの AI 代理人(デモで人が集まらなくても競りが成立して盛り上がるように)。上限は最低落札価格の前後にばらす
 DEMO_BOTS = (
@@ -95,15 +105,30 @@ def _check_rate(key: str, limit: int) -> None:
                 _rate.pop(k, None)
 
 
+def _bad_word(text: str) -> str | None:
+    low = text.lower()
+    return next((w for w in NG_WORDS if w.lower() in low), None)
+
+
 def _check_words(*texts: str) -> None:
+    """部屋の商品名・説明:出品禁止物の規則と悪口。"""
     joined = "\n".join(texts)
     reason = check_rules(joined)
     if not reason:
-        low = joined.lower()
-        hit = next((w for w in NG_WORDS if w.lower() in low), None)
+        hit = _bad_word(joined)
         reason = f"使えない言葉が含まれています(「{hit}」)" if hit else None
     if reason:
         raise Unprocessable(reason, "prohibited")
+
+
+def _check_bid_words(*texts: str) -> None:
+    """ニックネームとひとこと:悪口と個人情報だけ(大画面に出るため)。"""
+    joined = "\n".join(texts)
+    hit = _bad_word(joined)
+    if hit:
+        raise Unprocessable(f"使えない言葉が含まれています(「{hit}」)", "prohibited")
+    if any(p.search(joined) for p in PERSONAL_PATTERNS):
+        raise Unprocessable("連絡先などの個人情報は書けません", "prohibited")
 
 
 def get(db: Session, join_code: str) -> Auction:
@@ -126,6 +151,8 @@ def create(db: Session, user: User, item_id: str | None, title: str, description
            start_price: int, reserve_price: int, duration_seconds: int, mode: str, seed_demo_bots: bool) -> Auction:
     if reserve_price < start_price:
         raise Unprocessable("最低落札価格は開始価格以上にしてください", "invalid_reserve")
+    if mode == MODE_MEMBER and not settings.auction_member_mode:
+        raise Unprocessable("本番購入モードの競りは準備中です", "member_mode_unavailable")
     if seed_demo_bots and mode == MODE_MEMBER:
         # 本当にお金が動く部屋に仕込みの代理人が入ると、本物の買い手の落札額を押し上げる(さくら入札と同じ)。体験モードだけにする
         raise Unprocessable("仕込みの AI 代理人は、体験モード(お金が動かない部屋)でだけ使えます", "demo_bots_guest_only")
@@ -160,6 +187,18 @@ def _seed_bots(db: Session, auction: Auction) -> None:
 
 
 # ---------- 上限を入れる ----------
+def _hold_open(db: Session, auction_id: str) -> None:
+    """入札を書く直前に、部屋がまだ受付中かを「書き込み」で確かめる(BE レビュー指摘 5)。
+    読んで確かめるだけだと、その直後に締めが入札の一覧を読み終え、あとから書いた入札が 200 なのに結果に入らなかった。
+    部屋の行に UPDATE をかけると、締めの「open → closing」の UPDATE と順番が付く(MySQL は行ロック、SQLite は書き込みのロック):
+    - 先にこちらが通れば、締めはこちらの commit を待ってから入札を読むので、この入札は結果に入る
+    - 先に締めが通っていれば、ここで 0 行になるので 409 で断る(書きかけの入札は捨てる)"""
+    if not repo.hold_open(db, auction_id, _now()):
+        db.rollback()
+        raise Conflict("この競りは締め切りました", "auction_closed")
+
+
+
 def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname: str, cap: int, persona: str,
               note: str, guest_token: str | None) -> tuple[AuctionBid, str, bool]:
     """返り値は (入札, 本人に返す合言葉, 上書きしたか)。同じ合言葉(member は同じ会員)なら締切まで何度でも上書きできる。"""
@@ -169,6 +208,8 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
         _check_rate(f"user:{user.id}", RATE_LIMIT)
     elif token:
         _check_rate(f"token:{hash_token(token)}", RATE_LIMIT)
+    else:
+        _check_rate(f"new-seat:{ip}", NEW_SEAT_IP_RATE_LIMIT)
     a = get(db, join_code)
     if a.status != AUCTION_OPEN or _now() >= a.entry_closes_at:
         raise Conflict("この競りは締め切りました", "auction_closed")
@@ -180,7 +221,7 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
     nickname, note = nickname.strip(), note.strip()
     if not nickname:
         raise Unprocessable("ニックネームを入れてください", "invalid_nickname")
-    _check_words(nickname, note)
+    _check_bid_words(nickname, note)
     persona = auction_ai.persona_or_standard(persona)
 
     existing = repo.bid_by_user(db, a.id, user.id) if a.mode == MODE_MEMBER else (
@@ -191,6 +232,7 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
             existing.guest_token_hash = hash_token(token)
         existing.nickname, existing.cap, existing.persona, existing.note = nickname, cap, persona, note
         existing.updated_at = _now()  # created_at(同額のときの順番)は変えない
+        _hold_open(db, a.id)
         db.commit()
         return existing, token, True
 
@@ -199,6 +241,7 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
     if a.mode == MODE_MEMBER or not token:
         token = secrets.token_urlsafe(24)
     try:
+        _hold_open(db, a.id)
         bid = repo.add(db, new_auction_bid(a.id, nickname, persona, note, cap,
                                            user_id=user.id if a.mode == MODE_MEMBER else None,
                                            guest_token_hash=hash_token(token)))
@@ -241,10 +284,11 @@ def _close(db: Session, auction_id: str, started_at: datetime, use_gemini: bool)
     winner_user_id = winner.user_id if winner else None
     db.rollback()  # Gemini を待つあいだ、トランザクションを開けたままにしない
     args = (title, result["events"], result["outcome"], result["final_price"], result["winner_nickname"])
+    how = {"second_highest_cap": result["second_highest_cap"], "total_bidders": result["total_bidders"]}
     if use_gemini:
-        events, commentary, source = auction_ai.generate_auction_lines(*args, result["winner_persona"], notes=notes)
+        events, commentary, source = auction_ai.generate_auction_lines(*args, result["winner_persona"], notes=notes, **how)
     else:
-        events, commentary, source = auction_ai.fallback_auction_lines(*args)
+        events, commentary, source = auction_ai.fallback_auction_lines(*args, **how)
     public = {**result, "events": events, "commentary": commentary, "source": source}
 
     offer_id = None
@@ -275,7 +319,7 @@ def close_now(db: Session, join_code: str, user: User) -> Auction:
 
 # ---------- 読む ----------
 def recent(db: Session) -> tuple[list[Auction], dict[str, int]]:
-    rows = repo.recent(db, LIST_LIMIT)
+    rows = repo.recent(db, LIST_LIMIT, _now())
     return rows, repo.participant_counts(db, [a.id for a in rows])
 
 

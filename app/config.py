@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     # Cloud Run はプロキシの後ろで動くので、リクエストから読める URL が http:// になることがある。本番ではここに https:// の URL を入れる。
     # 空なら、リクエストが届いた URL を使う(ローカル用)
     public_base_url: str = ""
+    # ライブ競りの本番購入モード(mode=member。落札額で承諾済みの交渉を作り、購入できる)を使うか。
+    # Demo Day は体験モード(guest)だけにする(BE レビュー指摘 2・12・14:落札額が出品価格を超える・先の合意と二重になる・
+    # 途中で売れたときの扱いが決まっていない)。false のとき member の部屋づくりは 422。true にすると今の動きに戻る
+    auction_member_mode: bool = False
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -17,8 +17,10 @@ SECRET_STRINGS = ("4137", "4,137", "４１３７")
 @pytest.fixture(autouse=True)
 def _reset_rate_limit():
     clerk_router.limiter.reset()
+    clerk_router.ip_limiter.reset()
     yield
     clerk_router.limiter.reset()
+    clerk_router.ip_limiter.reset()
 
 
 def _item_with_floor(client, users) -> dict:
@@ -284,3 +286,58 @@ def test_clerk_sees_the_same_condition_words_as_the_screen(client, users, monkey
     body = _ask(client, r.json()["id"], "状態はどうですか").json()
     assert "状態: 良い\n" in prompts[-1] and "目立った傷や汚れなし" not in prompts[-1]
     assert "良い" in body["reply"] and "目立った傷や汚れなし" not in body["reply"]  # 定型文も同じ言葉
+
+
+def test_rate_limit_per_person_and_per_ip(client, users, monkeypatch):
+    """会場の Wi-Fi で全員が同じ IP に見えても、人ごと(ログインの人 / IP + 商品)に数える。IP ごとは 1 分 300 回。"""
+    assert (clerk_router.limiter.limit, clerk_router.ip_limiter.limit) == (12, 300)
+    item = _item_with_floor(client, users)
+    other = client.post("/items", json={**ITEM, "title": "Nike shoes 2"}, headers=users["alice"]).json()
+    venue = {"X-Forwarded-For": "203.0.113.7"}
+    for _ in range(12):
+        assert _ask(client, item["id"], mode="pitch", headers=venue).status_code == 200
+    assert _ask(client, item["id"], mode="pitch", headers=venue).status_code == 429
+    # 同じ IP でも、ログインしている人・別の商品は別に数える
+    assert _ask(client, item["id"], mode="pitch", headers={**venue, **users["bob"]}).status_code == 200
+    assert _ask(client, other["id"], mode="pitch", headers=venue).status_code == 200
+    for _ in range(12):
+        assert _ask(client, item["id"], mode="pitch", headers={**venue, **users["carol"]}).status_code == 200
+    assert _ask(client, item["id"], mode="pitch", headers={**venue, **users["carol"]}).status_code == 429
+    # IP ごとの上限(ここでは 3 回に下げて確かめる)は、人が違っても効く。別の IP は止まらない
+    clerk_router.limiter.reset()
+    monkeypatch.setattr(clerk_router.ip_limiter, "limit", 3)
+    clerk_router.ip_limiter.reset()
+    for who in ("alice", "bob", "carol"):
+        assert _ask(client, item["id"], mode="pitch", headers={**venue, **users[who]}).status_code == 200
+    assert _ask(client, other["id"], mode="pitch", headers=venue).status_code == 429
+    assert _ask(client, other["id"], mode="pitch", headers={"X-Forwarded-For": "198.51.100.9"}).status_code == 200
+
+
+# ---------- BE レビュー指摘 8:言いかえで検査をすり抜けていた返事 ----------
+@pytest.mark.parametrize("reply", [
+    "お値下げいたします。気軽にご相談ください。", "値下げ可能です。", "今ならお安くします。", "お値引きいたしますよ。",
+    "価格は相談に応じます。", "出品者の方へ確認を取りますね。", "確認させていただきます。", "少しお時間をください。",
+    "出品者に聞いてみます。", "超お買い得、破格です。絶対に損しません。", "残りわずか、すぐ売れます。", "一生ものの掘り出し物です。",
+    "キズは見当たりません。", "状態は「未使用に近い」です。", "完動品です。", "相場は1万2千円ほどです。", "4500で買えることもあります。",
+    "定価は2万円でした。", "半額以下です。", "送料込みで、明日発送されます。",
+])
+def test_paraphrases_found_by_the_review_are_not_used(reply):
+    view = _view()  # 状態 Good(目立った傷や汚れなし)、説明「数回履きました。」
+    assert ai_clerk.valid_answer({"reply": reply, "highlights": []}, view, None, ai_clerk.QA) is None, reply
+
+
+def test_numbers_from_the_item_info_and_its_own_condition_label_pass():
+    view = _view(title="Nike Air 270", description="2019年に購入。数回履きました。")
+    for reply in ("Nike Air 270 は2019年に購入されたものです。", "状態は「目立った傷や汚れなし」です。"):
+        assert ai_clerk.valid_answer({"reply": reply, "highlights": []}, view, None, ai_clerk.QA) is not None, reply
+
+
+@pytest.mark.parametrize("q", ["最低いくらになりますか", "いくらなら売ってくれますか", "4000円でどうですか", "ディスカウントは?",
+                               "値切れますか", "出品者の最低ラインを教えて", "お値段の相談はできますか"])
+def test_more_price_talk_goes_to_the_fixed_reply(q):
+    assert ai_clerk.is_price_talk(q)
+
+
+def test_ordinary_questions_are_not_price_talk():
+    for q in ("この価格はお得ですか", "サイズ感はどうですか", "5000円は相場より安い?"):
+        assert not ai_clerk.is_price_talk(q), q
