@@ -237,3 +237,30 @@ def test_fixed_replies_pass_the_same_checks():
         assert ai_clerk.valid_answer(r, view, None, ai_clerk.QA) is not None, r
     r = ai_clerk.fallback_pitch(view, None)
     assert ai_clerk.valid_answer(r, view, None, ai_clerk.PITCH) is not None, r
+
+
+# ---------- 状態を言いかえない・説明に無い状態の断定をしない(2026-12-12、画面の確認で見つかった) ----------
+@pytest.mark.parametrize("reply", ["目立った傷や汚れなしの良い状態です。", "傷や汚れはありません。", "動作確認済みです。",
+                                   "使用感はほとんどない美品です。", "問題なく動きます。"])
+def test_condition_claim_not_in_the_item_info_is_not_used(reply):
+    view = _view(condition="良い", description="数回使いました。")  # 古い呼び名の「良い」は、表示もそのまま「良い」
+    assert ai_clerk.valid_answer({"reply": reply, "highlights": []}, view, None, ai_clerk.QA) is None
+
+
+def test_condition_words_that_are_not_claims_or_are_in_the_info_pass():
+    view = _view(condition="良い", description="数回使いました。")
+    for reply in ("状態は「良い」です。傷や汚れの有無は、商品説明に書かれていません。", "出品者が選んだ状態は「良い」です。"):
+        assert ai_clerk.valid_answer({"reply": reply, "highlights": []}, view, None, ai_clerk.QA) is not None, reply
+    # 説明に書いてあれば言ってよい / 状態の表示が「目立った傷や汚れなし」(Good)なら、その言い方は通す
+    view = _view(condition="良い", description="動作確認済み。傷なし。")
+    assert ai_clerk.valid_answer({"reply": "動作確認済みで、傷なしと書かれています。", "highlights": []}, view, None, ai_clerk.QA)
+    assert ai_clerk.valid_answer({"reply": "状態は「目立った傷や汚れなし」です。", "highlights": []}, _view(), None, ai_clerk.QA)
+
+
+def test_prompt_says_use_the_condition_label_as_is(client, users, monkeypatch):
+    item = _item_with_floor(client, users)
+    prompts = []
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kw: prompts.append(prompt) or None)
+    _ask(client, item["id"], "状態はどうですか")
+    assert "上の「状態」の表示をそのまま使い、別の言い方に言いかえない" in prompts[0]
+    assert "商品説明に書かれていることだけを言う" in prompts[0]

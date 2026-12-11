@@ -11,6 +11,7 @@
 - Gemini の返事は検査してから使う:値下げを約束する・最低価格に触れる言い方、渡していない金額が入っていたら使わない。
   店員にできない約束(「出品者に確認いたします」「少々お待ちください」「後ほどご連絡します」)と、商品の情報に無い誇張
   (「大人気」「極上」「激レア」など。その言葉が商品名・説明・状態・ブランドに無いとき)も使わない(2026-12-12、本物の Gemini で出た)。
+  状態は表示(「良い」など)をそのまま使い、説明に無い「傷や汚れなし」「動作確認済み」のような断定も使わない。
 - Gemini が使えない・遅い(6 秒)・返事が検査に通らないときは、公開情報と相場から定型文を作る(source="fallback")。
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -57,6 +58,13 @@ PROMISE_NG_WORDS = ("確認いたします", "確認します", "確認してま
                     "お返事します", "お返事いたします", "返信します", "返信いたします")
 # 根拠のない誇張。商品名・説明・状態・ブランドにその言葉が無ければ使わない(実演販売でも、商品の情報に無いことは言わない)。
 # 2026-12-12 の本物の Gemini が「大人気ルルレモン」「極上状態」「愛猫家に大人気」と書いた(どれも商品の情報に無い)
+# 状態の中身の断定(傷・汚れが無い、動作する など)。商品名・説明・状態の表示のどれにも同じ言い方が無ければ使わない。
+# 状態が「良い」の商品に、Gemini が「目立った傷や汚れなし」と答えた(2026-12-12、画面の確認で見つかった)。
+# 「傷の有無は商品説明に書かれていません」のような「分からない」は断定ではないので通す(「なし」「ない」などで終わる言い方だけを見る)
+CONDITION_CLAIMS = tuple(re.compile(p) for p in (
+    r"(傷|キズ|きず|汚れ|よごれ|使用感|ダメージ)[^。、]{0,8}?(なし|無し|ありません|ない|少な|ほぼ)",
+    r"目立った(傷|キズ|汚れ)", r"動作確認", r"動作品", r"正常に動", r"問題なく動", r"動作(は|も)?良好", r"美品",
+))
 HYPE_WORDS = ("大人気", "人気", "極上", "最高品質", "最高級", "最高", "激レア", "レア", "希少", "入手困難", "プレミア", "新品同様",
               "限定", "超美品")
 
@@ -204,7 +212,9 @@ _RULES = ("守ること:上に書かれていない事実(付属品・サイズ�
           "出品者に確認する・連絡する・後で返事をする・待ってもらう、のような店員にできない約束をしない"
           "(「確認いたします」「お待ちください」「後ほど」「ご連絡します」と書かない)。"
           f"上の情報で分からないことは「{NO_INFO}。{ASK_SELLER}」の形で案内する。"
-          "「大人気」「極上」「激レア」「プレミア」「新品同様」「最高品質」のような言葉は、上の商品名・説明・状態に書かれていなければ使わない。")
+          "「大人気」「極上」「激レア」「プレミア」「新品同様」「最高品質」のような言葉は、上の商品名・説明・状態に書かれていなければ使わない。"
+          "商品の状態は、上の「状態」の表示をそのまま使い、別の言い方に言いかえない。"
+          "傷・汚れ・動作・使用感などの具体は、商品説明に書かれていることだけを言う(書かれていなければ「書かれていません」と言う)。")
 
 
 def _prompt(view: PublicItem, m: dict | None, mode: str, question: str) -> str:
@@ -254,6 +264,13 @@ def unsupported_hype(text: str, view: PublicItem) -> list[str]:
     return [w for w in HYPE_WORDS if _plain(w) in got and _plain(w) not in source]
 
 
+def unsupported_condition_claims(text: str, view: PublicItem) -> list[str]:
+    """返事の中の状態の断定のうち、商品名・説明・状態の表示に同じ言い方が無いもの(空なら問題なし)。"""
+    source = unicodedata.normalize("NFKC", " ".join([view.title, view.description, condition_label_ja(view.condition)]))
+    got = unicodedata.normalize("NFKC", text)
+    return [m.group(0) for p in CONDITION_CLAIMS for m in [p.search(got)] if m and not p.search(source)]
+
+
 def valid_answer(data: dict | None, view: PublicItem, m: dict | None, mode: str) -> dict | None:
     """Gemini の返事を検査する。形・長さ・言ってはいけない言い方・渡していない金額。通らなければ None(定型文にする)。"""
     if not isinstance(data, dict):
@@ -270,7 +287,7 @@ def valid_answer(data: dict | None, view: PublicItem, m: dict | None, mode: str)
     text = reply + "\n" + "\n".join(highlights)
     if any(_plain(w) in _plain(text) for w in REPLY_NG_WORDS + PROMISE_NG_WORDS):
         return None
-    if unsupported_hype(text, view):
+    if unsupported_hype(text, view) or unsupported_condition_claims(text, view):
         return None
     if not _amounts(text) <= allowed_amounts(view, m):
         return None
