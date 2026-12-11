@@ -250,3 +250,73 @@ def test_api_gemini_shape(client, users, monkeypatch):
     body = _post(client, {**BODY, "answers": ANSWERS + [{"id": "extra", "text": "海と山"}], "extra_question": "どこを撮りましたか?"},
                  users["alice"]).json()
     assert body["follow_up"] is None
+
+
+# ---------- レビュー(review_assist_be.md W5-1〜3)で見つかった抜け道 ----------
+def test_weak_is_added_when_from_says_weak_but_the_text_does_not(monkeypatch):
+    """from に weak と付けただけで弱点に触れない文では、補いを出す(札ではなく中身で見る)。"""
+    _fake(monkeypatch, {"sentences": [
+        {"text": "大学の写真サークルで先輩から譲ってもらったそうです。", "from": ["why", "weak"]}, GOOD[1]]})
+    out = _build()
+    assert out["source"] == "gemini" and out["sentences"][-1]["text"].startswith(ai_story.WEAK_PREFIX)
+
+
+def test_softened_weak_sentence_is_dropped_and_original_is_shown(monkeypatch):
+    _fake(monkeypatch, {"sentences": [GOOD[0], {"text": "露出計のずれは気にならない程度で、撮影には支障がないそうです。", "from": ["weak"]}]})
+    out = _build()
+    assert out["dropped"] == 1 and "気にならない" not in out["story"]
+    assert out["sentences"][-1] == {"text": ai_story.WEAK_PREFIX + ANSWERS[2]["text"], "from": ["weak"]}
+
+
+def test_paraphrased_weak_sentence_counts_as_covered(monkeypatch):
+    _fake(monkeypatch, {"sentences": GOOD})  # 言い換え(「ずれるので」→「ずれるため」)でも中身は入っている
+    assert not any(s["text"].startswith(ai_story.WEAK_PREFIX) for s in _build()["sentences"])
+
+
+def test_guard_drops_kanji_only_claims_not_in_answers():
+    kept, dropped = _guard([
+        {"text": "傷や汚れは一切なく、動作も良好な美品だそうです。", "from": ["use"]},  # 状態・動作
+        {"text": "箱と説明書が付属し、保証書も残っているとのことです。", "from": ["use"]},  # 付属品・保証
+        {"text": "祖父の形見として大切に保管されていたそうです。", "from": ["why"]},  # 来歴
+        {"text": "キズもサビもなく、プロも使う名機だそうです。", "from": ["use"]},  # カタカナ 2 字
+        {"text": "数回しか使っていない未使用に近い品だそうです。", "from": ["why"]},  # 回数・きれいさ
+        GOOD[0],
+    ])
+    assert dropped == 5 and kept == [GOOD[0]]
+
+
+def test_guard_keeps_claims_that_are_in_answers():
+    answers = [{"id": "why", "text": "祖父の形見。箱と説明書もある"}, {"id": "weak", "text": "角に小さな傷がある"},
+               {"id": "use", "text": "大事に10年使った。今も問題なく動く"}]
+    kept, dropped = _guard([
+        {"text": "祖父の形見で、箱と説明書もあるそうです。", "from": ["why"]},
+        {"text": "角に小さな傷があるとのことです。", "from": ["weak"]},
+        {"text": "10年大切に使い、今も問題なく動くそうです。", "from": ["use"]},  # 大事→大切(同じ組の語)
+    ], answers)
+    assert dropped == 0 and len(kept) == 3
+
+
+def test_money_without_yen_is_masked(monkeypatch):
+    answers = [{"id": "why", "text": "3万で買った。定価は12000だった"}, {"id": "pass", "text": "最低でも2万は欲しい。5000で買う人がいれば"},
+               {"id": "use", "text": "二万の価値はある。20000yen か USD 200 くらい"}]
+    prompts = _fake(monkeypatch, None)
+    out = _build(answers)
+    for s in ("3万", "12000", "2万", "5000", "二万", "20000", "200"):
+        assert s not in prompts[0][0] and s not in out["story"], s
+    assert out["excluded_money"] is True and "定価は(金額)" in prompts[0][0] and "(金額)で買った" in prompts[0][0]
+    for keep in ("4年間使った", "2019年に買った", "300ページの本", "充電は100%"):  # 値段でない数字は伏せない
+        assert ai_story.mask(keep) == (keep, False, False), keep
+
+
+def test_spaced_phone_and_sns_ids_are_masked(monkeypatch):
+    answers = [{"id": "pass", "text": "090 1234 5678 か 090ー1234ー5678、+81 90-1234-5678 へ。LINE ID は fuuta_0123、インスタ @fuuta_cam、"
+                                      "詳しくは example.com"}]
+    prompts = _fake(monkeypatch, None)
+    out = _build(answers)
+    for s in ("1234", "5678", "fuuta", "example"):
+        assert s not in prompts[0][0] and s not in out["story"], s
+    assert out["excluded_contact"] is True
+    assert ai_story.mask("1000000回撮った") == ("1000000回撮った", False, False)  # 数字の途中から電話と見ない
+    kept, dropped = _guard([{"text": "質問は LINE で受け付けるそうです。", "from": ["pass"]}],
+                           [{"id": "pass", "text": "質問は LINE で受け付ける"}])
+    assert dropped == 1  # 連絡の手段に触れる文は、答えにあっても使わない
