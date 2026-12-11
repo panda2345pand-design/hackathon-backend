@@ -6,6 +6,8 @@ from app.auth import current_user
 from app.db import get_db
 from app.models.entities import User
 from app.services import ai, ml_gateway, negotiation_preview, negotiation_report, negotiation_rule
+from app.schemas.story import StoryIn, StoryOut
+from app.services import ai_story
 from app.services import images as images_service
 from app.services import items as items_service
 
@@ -61,3 +63,10 @@ def info():
     negotiation = {"rule": negotiation_rule.rule_text(), "simulation": negotiation_report.summary()}
     return {"gemini": {"connected": ai._gemini() is not None, "model": settings.gemini_model}, "ml": ml,
             "negotiation": negotiation}
+
+
+@router.post("/story", response_model=StoryOut)
+def story(body: StoryIn, _: User = Depends(current_user)):
+    """AI インタビュー:出品者の答えから「出品者に聞きました」の紹介文を作る。DB は変えない(承認したら画面が説明欄に足す)。"""
+    answers = [{"id": a.id, "text": a.text} for a in body.answers]
+    return ai_story.build(body.title, body.category, body.condition, body.brand, answers, body.extra_question)
