@@ -264,3 +264,23 @@ def test_prompt_says_use_the_condition_label_as_is(client, users, monkeypatch):
     _ask(client, item["id"], "状態はどうですか")
     assert "上の「状態」の表示をそのまま使い、別の言い方に言いかえない" in prompts[0]
     assert "商品説明に書かれていることだけを言う" in prompts[0]
+
+
+def test_clerk_sees_the_same_condition_words_as_the_screen(client, users, monkeypatch):
+    """店員のプロンプトの「状態」は、画面(frontend の src/lib/labels.ts の conditionLabel)と同じ言葉にする。
+    対応表は frontend と同じ 5 つ。表に無い値(2026-11-16 より前の呼び名「良い」など)は、画面も店員も元の文字のまま
+    (「良い」を「目立った傷や汚れなし」に読みかえない)。大文字・小文字の違いは、画面と同じく無視する。"""
+    from app.ml.predictor import condition_label_ja
+    screen = {"New": "新品", "Like new": "未使用に近い", "Good": "目立った傷や汚れなし", "Fair": "やや傷や汚れあり",
+              "Poor": "全体的に状態が悪い"}  # frontend の CONDITION_LABELS の写し(major-integrate-fe f757353 で確認)
+    for code, label in screen.items():
+        assert condition_label_ja(code) == label and condition_label_ja(code.lower()) == label
+    for old in ("良い", "やや傷あり", "悪い"):
+        assert condition_label_ja(old) == old
+    prompts = []
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kw: prompts.append(prompt) or None)
+    r = client.post("/items", json={**ITEM, "condition": "良い"}, headers=users["alice"])
+    assert r.status_code == 201, r.text
+    body = _ask(client, r.json()["id"], "状態はどうですか").json()
+    assert "状態: 良い\n" in prompts[-1] and "目立った傷や汚れなし" not in prompts[-1]
+    assert "良い" in body["reply"] and "目立った傷や汚れなし" not in body["reply"]  # 定型文も同じ言葉
