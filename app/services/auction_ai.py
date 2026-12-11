@@ -1,0 +1,179 @@
+"""AI ライブ競りの「口」:AI 専属店員のセールストークと、競りの実況・脱落のひとこと(Gemini)。
+
+役割の分担(1対1 の AI 交渉と同じ):
+- 誰が勝つか・いくらか → 規則(auction_rule)。Gemini は関わらない。
+- せりふ → Gemini。6 秒で返らない・形がおかしい・出してはいけない金額を言った、のどれかなら、キャラ別の定型文に切り替える。
+Gemini に渡すのは、画面に出してよい値だけ(商品名・開始価格・各人が降りた価格・落札額・ニックネーム・キャラ・ひとこと)。
+勝者の上限と最低落札価格は渡さない(知らない金額は言えない)。それでも言い間違いに備えて、返ってきた文の金額を全部確かめる。
+"""
+import json
+import re
+import unicodedata
+
+from app.services.ai import _ask_json, check_rules
+
+GIVE_UP_SECONDS = 6.0  # 会場の大画面が待っている。超えたら定型文
+LINE_CHARS, LINE_CHARS_LIMIT = 40, 60
+COMMENTARY_CHARS_LIMIT = 80
+PITCH_CHARS_LIMIT = 220
+
+PERSONAS = ("standard", "osaka", "butler", "direct")
+PERSONA_LABELS = {"standard": "標準(丁寧なフリマの口調)", "osaka": "大阪のおばちゃん(陽気な関西弁)",
+                  "butler": "ていねいな執事(上品な敬語)", "direct": "熱血マニア(短く情熱的)"}
+
+# キャラ別の定型文(Gemini が使えないとき・弾いたとき)。番号で回して、同じキャラが並んでも少し変える
+DROP_LINES = {
+    "standard": ["ここまでにします。良い方に渡りますように。", "残念ですが、ここで降ります。", "予算を超えました。ありがとうございました。"],
+    "osaka": ["あかん、高すぎるわ〜!ええ人に渡りや〜", "もう一声…いや、ここまでや!おおきに!", "うちの財布が泣いとるわ、降りるで〜"],
+    "butler": ["これ以上は控えさせていただきます。お見事です。", "旦那様のご予算はここまでにございます。", "誠に残念ながら、ここで失礼いたします。"],
+    "direct": ["悔しいけど予算オーバー!大事にしてくれ!", "くっ、ここまでだ!", "次こそは絶対に…!"],
+}
+SOLD_LINES = {
+    "standard": "落札しました!ありがとうございます。",
+    "osaka": "やったで〜!ええ買い物させてもろたわ!",
+    "butler": "旦那様のご予算の範囲にて、無事に落札いたしました。",
+    "direct": "これずっと探してたんです!落札!",
+}
+FINAL_DUEL_LINE = "残り2人の一騎打ち!"
+NO_SALE_LINE = "最低落札価格に届かず、今回は不成立です。"
+
+
+def persona_or_standard(persona: str | None) -> str:
+    return persona if persona in PERSONAS else "standard"
+
+
+def _yen(n: int | None) -> str:
+    return f"{n:,}円" if n is not None else "未定"
+
+
+# ---------- セールストーク ----------
+def _fallback_pitch(title: str, start_price: int, ai_market_price: int | None) -> str:
+    if ai_market_price and ai_market_price > start_price:
+        return (f"さあ本日の目玉、「{title}」!AI の相場予測はなんと{_yen(ai_market_price)}、それが{_yen(start_price)}からのスタートです!"
+                "上限を入れるだけ、あとは AI 代理人が競ってくれます!")
+    return f"さあ本日の目玉、「{title}」!{_yen(start_price)}からのスタートです!上限を入れるだけ、あとは AI 代理人が競ってくれます!"
+
+
+def generate_sales_pitch(title: str, description: str, start_price: int, ai_market_price: int | None) -> tuple[str, str]:
+    """AI 専属店員の攻めの実演販売トーク(2〜3文)。返り値は (トーク, "gemini" | "fallback")。"""
+    allowed = {start_price} | ({ai_market_price} if ai_market_price else set())
+    data = _ask_json(
+        "あなたはテレビ通販の実演販売のような、熱量の高い名物店員です。フリマアプリのライブ競りの開始前に、次の商品を2〜3文で紹介してください。\n"
+        "条件:日本語で合計120字以内。商品説明にない事実(付属品・サイズ・新品など)を足さない。金額に触れるなら下の2つだけ。"
+        "最後は「上限を入れて参加しよう」という呼びかけ。\n"
+        f"商品名: {title}\n商品説明: {description[:300] or 'なし'}\n開始価格: {_yen(start_price)}\n"
+        f"AI の相場予測: {_yen(ai_market_price)}\n"
+        '出力は JSON: {"pitch": "..."}', give_up=GIVE_UP_SECONDS)
+    pitch = (data or {}).get("pitch")
+    if isinstance(pitch, str) and 10 <= len(pitch.strip()) <= PITCH_CHARS_LIMIT and _amounts_ok(pitch, allowed) \
+            and not check_rules(pitch):
+        return pitch.strip(), "gemini"
+    return _fallback_pitch(title, start_price, ai_market_price), "fallback"
+
+
+# ---------- 実況・脱落のひとこと ----------
+_NUMBER = re.compile(r"\d[\d,]*")
+
+
+def _amounts_ok(text: str, allowed: set[int]) -> bool:
+    """文に出てくる数字(3 桁以上 = 金額らしいもの)が、すべて出してよい金額か。全角数字・「1,000」の形も見る。
+    2 桁以下(「2人」「残り2人」など)は金額ではないので見ない。"""
+    for m in _NUMBER.finditer(unicodedata.normalize("NFKC", text)):
+        digits = m.group().replace(",", "")
+        if len(digits) >= 3 and int(digits) not in allowed:
+            return False
+    return True
+
+
+def _clean(text) -> str | None:
+    return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+def _fallback_lines(events: list[dict], outcome: str, final_price: int | None, title: str,
+                    winner_nickname: str | None) -> tuple[list[dict], list[str]]:
+    seen: dict[str, int] = {}
+    out = []
+    for e in events:
+        line = e.get("line")
+        if e["kind"] == "drop":
+            p = persona_or_standard(e.get("persona"))
+            line = DROP_LINES[p][seen.get(p, 0) % len(DROP_LINES[p])]
+            seen[p] = seen.get(p, 0) + 1
+        elif e["kind"] == "final_duel":
+            line = FINAL_DUEL_LINE
+        elif e["kind"] == "sold":
+            line = SOLD_LINES[persona_or_standard(e.get("persona"))]
+        elif e["kind"] == "no_sale":
+            line = NO_SALE_LINE
+        out.append({**e, "line": line})
+    if outcome == "sold":
+        commentary = [f"「{title[:20]}」、{winner_nickname}さんが{_yen(final_price)}で落札!",
+                      "落札額は2番目に高い上限で決まりました。正直に上限を入れるのがいちばん得です。"]
+    else:
+        commentary = ["今回は最低落札価格に届かず、成立しませんでした。", "入れた上限はだれにも公開されません。また挑戦してください!"]
+    return out, commentary
+
+
+def fallback_auction_lines(title: str, events: list[dict], outcome: str, final_price: int | None,
+                           winner_nickname: str | None) -> tuple[list[dict], list[str], str]:
+    """Gemini を呼ばずに定型文だけで埋める(closing のまま止まった部屋を引き取るとき。すぐ締めたいので待たない)。"""
+    out, commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname)
+    return out, commentary, "fallback"
+
+
+def _speaker(e: dict, notes: dict) -> str:
+    """場面 1 つを JSON の 1 行にする(ひとことに引用符が入っていても壊れないよう json.dumps で作る)。"""
+    return json.dumps({"i": e["_i"], "kind": e["kind"], "nickname": e.get("nickname"),
+                       "character": PERSONA_LABELS[persona_or_standard(e.get("persona"))], "price": e["price"],
+                       "note": (notes.get(e.get("bid_id")) or "")[:60]}, ensure_ascii=False)
+
+
+def generate_auction_lines(title: str, events: list[dict], outcome: str, final_price: int | None,
+                           winner_nickname: str | None, winner_persona: str | None,
+                           notes: dict[str, str] | None = None) -> tuple[list[dict], list[str], str]:
+    """各イベントにせりふ(line)を入れ、実況 2 行を作る。返り値は (events, commentary, "gemini" | "fallback")。
+
+    notes = {bid_id: 参加者のひとこと}(キャラに合わせたせりふの材料。金額の計算には関係ない)。
+    Gemini の返事は全部確かめ、1 つでもだめなら全部を定型文にする(半分だけ Gemini、は口調が混ざって不自然なため)。
+    """
+    notes = notes or {}
+    fallback_events, fallback_commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname)
+    speaking = [{**e, "_i": i} for i, e in enumerate(events) if e["kind"] in ("drop", "sold")]
+    if not speaking:
+        return fallback_events, fallback_commentary, "fallback"
+    allowed = {e["price"] for e in events} | ({final_price} if final_price else set()) | {events[0]["price"]}
+    data = _ask_json(
+        "あなたはフリマアプリの「AI ライブ競り」の実況アナウンサー兼、各参加者の AI 代理人の声優です。\n"
+        "価格がせり上がり、上限を超えた人から降りていきました。各参加者のキャラクターの口調で、その場面のひとこと(各40字以内)を書いてください。\n"
+        "kind=drop は降りるときの潔い・悔しいひとこと。kind=sold は落札した人の喜びのひとこと。note は参加者が入れたひとことで、内容に軽く触れてよい。\n"
+        "実況(commentary)は2行(各60字以内)で、会場を盛り上げる。\n"
+        "禁止:下に無い金額を書く・だれかの上限を推測して書く・人を傷つける言葉。金額を書くなら price の値か落札額だけ。\n"
+        f"商品名: {title}\n結果: {'落札' if outcome == 'sold' else '不成立'}\n落札額: {_yen(final_price)}\n"
+        f"落札者: {winner_nickname or 'なし'}({PERSONA_LABELS[persona_or_standard(winner_persona)] if winner_persona else 'なし'})\n"
+        "場面:\n" + "\n".join(_speaker(e, notes) for e in speaking) + "\n"
+        '出力は JSON: {"lines": [{"i": 0, "line": "..."}], "commentary": ["...", "..."]}', give_up=GIVE_UP_SECONDS)
+    got = _valid(data, speaking, allowed)
+    if got is None:
+        return fallback_events, fallback_commentary, "fallback"
+    lines, commentary = got
+    merged = [{**e, "line": lines.get(i, fe["line"])} for i, (e, fe) in enumerate(zip(events, fallback_events))]
+    return merged, commentary, "gemini"
+
+
+def _valid(data: dict | None, speaking: list[dict], allowed: set[int]) -> tuple[dict[int, str], list[str]] | None:
+    if not data or not isinstance(data.get("lines"), list) or not isinstance(data.get("commentary"), list):
+        return None
+    want = {e["_i"] for e in speaking}
+    lines: dict[int, str] = {}
+    for row in data["lines"]:
+        if not isinstance(row, dict) or row.get("i") not in want:
+            return None
+        text = _clean(row.get("line"))
+        if not text or len(text) > LINE_CHARS_LIMIT or not _amounts_ok(text, allowed) or check_rules(text):
+            return None
+        lines[row["i"]] = text
+    commentary = [_clean(c) for c in data["commentary"]]
+    if set(lines) != want or len(commentary) != 2 or any(not c or len(c) > COMMENTARY_CHARS_LIMIT
+                                                          or not _amounts_ok(c, allowed) or check_rules(c) for c in commentary):
+        return None
+    return lines, commentary
