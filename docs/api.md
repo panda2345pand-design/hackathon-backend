@@ -567,3 +567,91 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - 商品説明に書いていないことは「商品説明に記載がないため確認が必要です」と答える(Gemini にもそう指示し、定型文もそう答える)
 - 回数の制限:IP ごとに 1 分 12 回まで(超えると 429 code=too_many_clerk_requests)。サーバーのメモリで数える(インスタンスごと)
 - 無い商品は 404 code=item_not_found
+
+## 写真でまとめて査定(`POST /ai/appraise-photo`・`POST /ai/bundle-price`。2026-12-12)
+机や箱の写真 1 枚から、写っている品(最大 6 品)を見つけて、出品の候補にする。出品は「N 点セット」の 1 件として既存の `POST /items` で出す(DB は変えない)。そのあとは既存の AI 交渉・ライブ競りにそのまま乗る。
+
+役割の分け方:
+- Gemini は「写真に写った品を見つけて、名前・カテゴリ・状態・ブランド・枠を付ける」だけ。**値段は Gemini に出させない**(プロンプトで「値段・相場・価値は書かない」と指示し、答えに値段の項目があっても使わない)
+- 品ごとの目安額は独自の価格予測モデル(`ml_gateway.predict_price`。`POST /ai/price` と同じもの)
+- セット価格は公開の規則(`app/services/bundle_rule.py`)。最終の出品価格は出品者が決める
+- 出品者の最低価格(`min_price`)は、どちらの窓口の入力にも出力にも項目が無い
+
+### `POST /ai/appraise-photo`(ログイン必須)
+入力:
+```json
+{"image_id": "POST /images が返した id"}
+```
+- 上に無い項目は 422。写真が無い id は 404 code=image_not_found
+
+返り値 200(読み取れたとき):
+```json
+{
+  "available": true,
+  "source": "gemini",
+  "reason": null,
+  "items": [
+    {
+      "index": 1,
+      "title": "ニコン フィルムカメラ",
+      "title_en": "Nikon film camera",
+      "category": "Electronics",
+      "condition": "Good",
+      "brand": "Nikon",
+      "box": [120, 80, 560, 430],
+      "estimate": {"available": true, "predicted_price": 6800, "low": 4500, "high": 9000, "currency": "JPY", "basis": [], "model": {}}
+    }
+  ],
+  "excluded_count": 0,
+  "bundle": null,
+  "bundle_note": "2点以上の品が見つかったときにセット価格を出します",
+  "data_note": "目安は、米国メルカリの 2023 年 5 月の取引で学習した独自の価格予測モデルの値を、1 ドル = 150 円で換算したものです。日本の相場ではありません。"
+}
+```
+- `items`:最大 6 件。`index` は 1 から(写真の札の番号)
+- `title`:100 字まで。`title_en`:英数字と記号だけ(日本語が混ざれば null)。予測モデルには `title_en` を渡す(無ければ `title`。このときは英訳で Gemini が 1 回増える)
+- `box`:`[ymin, xmin, ymax, xmax]`。写真の高さ・幅を 1000 としたときの 0〜1000 の整数。長さ 4 の数・範囲内・`ymin < ymax` かつ `xmin < xmax`・面積が全体の 0.5% 以上でなければ null(画面は札を出さず一覧だけにする)
+- `category` / `condition`:`GET /categories` の選択肢にある値か null。`brand`:80 字まで、無ければ null
+- `estimate`:`POST /ai/price` と同じ形。モデルが使えなければ `available: false`
+- `excluded_count`:出品禁止物のキーワード規則(`ai.check_rules`)に当たって外した品の数(出品のときの審査 `POST /ai/check` は別に走る)
+- `bundle`:下の `POST /ai/bundle-price` と同じ形か null。null の理由は `bundle_note`:
+  品が 1 つだけ →「2点以上の品が見つかったときにセット価格を出します」/目安が出ない品が 1 つでもある →「目安が出ない品があるため、セット価格は出していません」
+- `data_note`:固定の文。画面は目安額の近くに必ず出す
+
+返り値 200(読み取れなかったとき。品も値段も作らない):
+```json
+{"available": false, "source": "fallback", "reason": "no_answer", "items": [], "excluded_count": 0,
+ "bundle": null, "bundle_note": null, "data_note": "(上と同じ文)"}
+```
+- `reason`:`no_gemini` = Gemini が設定されていない/`no_answer` = 15 秒で返らない・形が違う/`no_items` = 品が 1 つも見つからない(全部が禁止物だった場合も。このとき `excluded_count` は外した数)
+- Gemini の呼び出しは 1 回(3 秒を過ぎると同じ問い合わせをもう 1 本出し、先に返った方を使う。最初から 15 秒であきらめる)
+
+### `POST /ai/bundle-price`(ログイン必須。AI を使わない純粋な規則)
+画面は、出品者が品のチェックを変えるたびにこれを呼ぶ(規則を画面に二重に書かない)。
+
+入力:
+```json
+{"prices": [6800, 2400, 1500]}
+```
+- 2〜10 件。どれも 1〜9,999,999 の整数(`"5000"` や `5000.0` は 422)。上に無い項目も 422
+
+返り値 200:
+```json
+{
+  "count": 3,
+  "sum": 10700,
+  "discount_rate": 0.08,
+  "price": 9800,
+  "discount": 900,
+  "rule_text": "セット価格 = 単品の目安の合計 ×(1 − 割引率)。割引率は 2 点 5%・3 点 8%・4 点以上 10%。100 円未満は切り捨て。300 円より下にはしない。",
+  "mixed_warning": true,
+  "mixed_note": "値段の差が大きい品が混ざっています。高い品は単品で出すほうがよい場合があります。"
+}
+```
+規則(整数だけで計算する):
+- 割引の % は 2 点 = 5、3 点 = 8、4 点以上 = 10
+- `price = (sum × (100 − %) ÷ 100 の切り捨て) を 100 円未満切り捨て`。300 未満になるときは 300。ただし `sum` が 300 未満なら `price` と `discount` は null(セットが単品の合計より高くならないように)
+- `discount = sum − price`
+- `mixed_warning`:いちばん高い品がいちばん安い品の 4 倍以上なら true(そのときだけ `mixed_note` に文、false なら null)
+- 割引の率と 4 倍の線は、データで決めた値ではない(変えてよい)
+- テスト:`tests/test_bundle_rule.py`、`tests/test_ai_appraisal.py`
