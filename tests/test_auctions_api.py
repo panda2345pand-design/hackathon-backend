@@ -9,6 +9,7 @@ from app.models.auction import Auction
 from app.models.entities import ACCEPTED, Offer
 from app.services import auctions as auctions_service
 from tests.conftest import auth
+from tests.leaks import assert_no_leak
 
 ROOM = {"title": "ヴィンテージのカメラ", "description": "動作確認済みのフィルムカメラです。", "start_price": 3000,
         "reserve_price": 3700, "duration_seconds": 90, "mode": "guest", "seed_demo_bots": False}
@@ -130,14 +131,15 @@ def test_detail_never_leaks_caps_or_reserve(client, users):
     place(client, code, "ふうた", 8700)
     place(client, code, "けんじ", 6200)
     place(client, code, "さくら", 4400)
+    secret_keys = ("cap", "my_cap", "reserve_price")  # second_highest_cap は落札額と同じ値(負けた人の上限)なので出てよい
     for viewer in ({}, users["alice"], users["bob"]):
-        text = client.get(f"/auctions/{code}", headers=viewer).text
-        assert "8700" not in text and "6200" not in text and "4400" not in text and "3700" not in text
-        assert '"cap"' not in text and "reserve" not in text
+        r = client.get(f"/auctions/{code}", headers=viewer)
+        assert_no_leak(r.json(), {8700, 6200, 4400, 3700}, secret_keys)  # 参加番号・UUID の中の数字は見ない(tests/leaks.py)
+        assert '"cap"' not in r.text and "reserve" not in r.text
     closed = close(client, code, users["alice"])
+    assert_no_leak(closed, {8700, 3700}, secret_keys)
     text = json.dumps(closed, ensure_ascii=False)
-    assert "8700" not in text and "8,700" not in text and "3700" not in text and "reserve" not in text
-    assert '"cap"' not in text and '"my_cap"' not in text
+    assert "reserve" not in text and '"cap"' not in text and '"my_cap"' not in text
     assert all(set(p) == {"bid_id", "nickname", "persona", "note", "is_demo_bot", "joined_at"} for p in closed["participants"])
     assert closed["result"]["final_price"] == 6200  # 2番目の上限(負けた人の上限は、時計が降りた価格として見える)
 
@@ -490,3 +492,17 @@ def test_bid_passes_even_if_mysql_counts_unchanged_rows_as_zero(client, users, n
     # 締めたあとの入札は、今までどおり 409
     r = place(client, room["join_code"], "デイブ", 9000)
     assert r.status_code == 409 and "auction_closed" in r.text
+
+
+def test_leak_check_catches_a_real_leak_in_the_detail(client, users, monkeypatch):
+    """わざと最低落札価格を推しトークに混ぜて返すと、上の漏れの検査が落ちる(検査が効いていることの確かめ)。"""
+    from app.routers import auctions as auctions_router
+    real = auctions_router._detail
+
+    def leaky(db, a, viewer):
+        out = real(db, a, viewer)
+        return out.model_copy(update={"sales_pitch": f"最低落札価格は¥{a.reserve_price:,}です"})
+    monkeypatch.setattr(auctions_router, "_detail", leaky)
+    code = make_room(client, users["alice"], reserve_price=3700)["join_code"]
+    with pytest.raises(AssertionError, match="sales_pitch"):
+        assert_no_leak(client.get(f"/auctions/{code}").json(), {3700})

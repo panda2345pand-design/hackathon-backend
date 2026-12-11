@@ -12,6 +12,7 @@ from app.db import SessionLocal
 from app.models.entities import Negotiation, Offer, Order
 from app.services import ai, negotiation_rule
 from tests.conftest import ITEM, auth
+from tests.leaks import assert_no_leak
 
 # 出品 5,000 円・最低 4,000 円。上限 4,500 円なら必ず合意する(合意額は 4,000〜4,500 円。歩み寄る幅は交渉ごとに変わる)
 NEGOTIABLE = {**ITEM, "min_price": 4000}
@@ -137,8 +138,8 @@ def test_no_deal_then_retry_and_limit(client, users):
     # 買い手の上限 ¥3,000 そのものも、どの往復の提示にも出ない(2026-12-08 までは 4 往復目の提示が上限だった。出品者は記録でこれを見られる)
     assert all(x["buyer_offer"] < 3000 for x in n["rounds"]) and n["rounds"][2]["buyer_offer"] < n["rounds"][3]["buyer_offer"]
     seen_by_seller = client.get(f"/items/{item['id']}/negotiations", headers=users["alice"]).json()
-    assert "3000" not in str(seen_by_seller) and "3,000" not in str(seen_by_seller)
-    assert "4,000" not in str(n) and "4000" not in str(n["rounds"])
+    assert_no_leak(seen_by_seller, {3000})  # 出品者の記録に買い手の上限が無い(UUID・時刻の中の数字は見ない。tests/leaks.py)
+    assert_no_leak(n, {4000})  # 最低価格は買い手にも出ない
     assert client.get("/me/offers", headers=users["bob"]).json()["offers"] == []  # 不成立では offers を作らない
 
     item = _create(client, users)  # 回数の上限:1 商品につき 1 人 5 回まで
