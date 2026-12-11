@@ -434,7 +434,59 @@ def test_bid_words_only_block_abuse_and_personal_info(client, users, nickname, n
         assert r.json()["detail"]["code"] == "prohibited"
 
 
+# 最終 BE レビュー 5-4:言葉の途中の「しね」「ころす」「バカ」で、ふつうの文を弾かない。本当の悪口は弾き続ける
+@pytest.mark.parametrize("text", ["安いしね、ほしい", "わたしね、これ欲しい", "こころすこし迷う", "ところすごい", "バカンスで使う",
+                                  "よしね", "にしねこ", "ワカバカフェ", "ばかりです"])
+def test_ordinary_words_are_not_abuse(text):
+    assert auctions_service._bad_word(text) is None
+
+
+@pytest.mark.parametrize("text,hit", [
+    ("しね", "しね"), ("しね!", "しね"), ("お前しね", "しね"), ("まじしね", "しね"), ("しねよ", "しね"), ("もうしねよ", "しね"),
+    ("死ね", "死ね"), ("ころす", "ころす"), ("ころすぞ", "ころす"), ("ぶっころす", "ころす"), ("殺すぞ", "殺す"),
+    ("バカ", "バカ"), ("お前バカだろ", "バカ"), ("バカじゃん", "バカ"), ("バカヤロー", "バカ"), ("うざい", "うざい"), ("FUCK", "fuck"),
+])
+def test_real_abuse_is_still_blocked(text, hit):
+    assert auctions_service._bad_word(text) == hit
+
+
+@pytest.mark.parametrize("nickname,note", [("よしね", "安いしね、ほしい"), ("ワカバカフェ", "バカンスで使う"), ("にしねこ", "ところすごい")])
+def test_bid_with_ordinary_words_passes(client, users, nickname, note):
+    code = make_room(client, users["alice"])["join_code"]
+    assert place(client, code, nickname, 4000, note=note).status_code == 200
+
+
 def test_room_title_still_uses_the_listing_rules(client, users):
     """部屋の商品名・説明は出品と同じなので、出品禁止物の規則も使う。"""
     r = client.post("/auctions", json={**ROOM, "title": "子猫", "description": "生体の子猫です"}, headers=users["alice"])
     assert r.status_code == 422 and r.json()["detail"]["code"] == "prohibited"
+
+
+# ---------- 入札の関門は、MySQL が「値の変わらない UPDATE」を 0 行と数えても通る(最終 BE レビュー 5-1) ----------
+@pytest.fixture()
+def no_found_rows(monkeypatch):
+    """MySQL を FOUND_ROWS の印なしでつないだときの数え方をまねる:値を変えない UPDATE(関門)の行数を 0 と返す。"""
+    from types import SimpleNamespace
+
+    from sqlalchemy.orm import Session
+    from sqlalchemy.sql.dml import Update
+    real = Session.execute
+
+    def execute(self, stmt, *args, **kwargs):
+        result = real(self, stmt, *args, **kwargs)
+        sql = str(stmt)
+        if isinstance(stmt, Update) and sql.startswith("UPDATE auctions SET status=") and "closing_started_at" not in sql:
+            return SimpleNamespace(rowcount=0)
+        return result
+    monkeypatch.setattr(Session, "execute", execute)
+
+
+def test_bid_passes_even_if_mysql_counts_unchanged_rows_as_zero(client, users, no_found_rows):
+    room = make_room(client, users["alice"])
+    assert place(client, room["join_code"], "ボブ", 4500).status_code == 200
+    assert place(client, room["join_code"], "キャロル", 4000).status_code == 200
+    result = close(client, room["join_code"], users["alice"])["result"]
+    assert result["outcome"] == "sold" and result["total_bidders"] == 2 and result["final_price"] == 4000
+    # 締めたあとの入札は、今までどおり 409
+    r = place(client, room["join_code"], "デイブ", 9000)
+    assert r.status_code == 409 and "auction_closed" in r.text

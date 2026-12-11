@@ -48,7 +48,18 @@ OFFER_MESSAGE = "AI ライブ競りで落札しました"
 # 会場の大画面に出るので、ニックネームとひとことは悪口と個人情報を弾く(代表例だけ)。
 # 出品禁止物の規則(check_rules)は使わない:「子猫のために!」「現金で払うで」まで 422 になっていた(BE レビュー指摘 15)。
 # 部屋の商品名・説明は出品と同じなので、出品禁止物の規則も使う(_check_words)
-NG_WORDS = ("死ね", "しね", "殺す", "ころす", "キモい", "きもい", "うざい", "バカ", "fuck", "shit")  # 「ばかり」に当たる「ばか」は入れない
+# ひらがなの「しね」「ころす」とカタカナの「バカ」は、言葉の途中にもよく出る(「安いしね」「わたしね」「よしね」「にしねこ」
+# 「こころすこし」「ところすごい」「バカンス」「ワカバカフェ」)。そのまま探すとふつうの文が 422 になっていたので(最終 BE レビュー 5-4)、
+# 前後がひらがな(バカはカタカナ)のときは、別の言葉の一部とみなして通す。よく使う悪口の形(「まじしね」「しねよ」「ぶっころす」)は別に弾く
+_HIRA, _KATA = "ぁ-ゖー", "ァ-ヺー"
+NG_WORDS = (  # (画面に出す語, 探す形)。「ばかり」に当たる「ばか」は入れない
+    ("死ね", re.compile("死ね")), ("殺す", re.compile("殺す")),
+    ("しね", re.compile(rf"(?<![{_HIRA}])しね(?![{_HIRA}])|しねよ|まじしね")),
+    ("ころす", re.compile(rf"(?<![{_HIRA}])ころす|ぶっころ")),
+    ("キモい", re.compile("キモい")), ("きもい", re.compile("きもい")), ("うざい", re.compile("うざい")),
+    ("バカ", re.compile(rf"(?<![{_KATA}])バカ(?!ンス)")),
+    ("fuck", re.compile("fuck", re.IGNORECASE)), ("shit", re.compile("shit", re.IGNORECASE)),
+)
 PERSONAL_PATTERNS = (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),           # メールアドレス
                      re.compile(r"0\d{1,4}-?\d{1,4}-?\d{3,4}"),           # 電話番号
                      re.compile(r"住所|電話番号|LINE\s*ID", re.IGNORECASE))
@@ -106,8 +117,7 @@ def _check_rate(key: str, limit: int) -> None:
 
 
 def _bad_word(text: str) -> str | None:
-    low = text.lower()
-    return next((w for w in NG_WORDS if w.lower() in low), None)
+    return next((w for w, pattern in NG_WORDS if pattern.search(text)), None)
 
 
 def _check_words(*texts: str) -> None:
