@@ -7,6 +7,8 @@
 Gemini が使えない・遅い・答えが形になっていないときは、品も値段も作らない。
 """
 import json
+import re
+import unicodedata
 
 from app.services import ai, bundle_rule, ml_gateway
 
@@ -20,6 +22,20 @@ DATA_NOTE = ("目安は、米国メルカリの 2023 年 5 月の取引で学習
              "日本の相場ではありません。")
 NOTE_SINGLE = "2点以上の品が見つかったときにセット価格を出します"
 NOTE_NO_ESTIMATE = "目安が出ない品があるため、セット価格は出していません"
+# 目安を出さない品の estimate(POST /ai/price でモデルが使えないときと同じ形)
+NO_ESTIMATE = {"available": False, "predicted_price": None, "low": None, "high": None, "currency": "JPY",
+               "basis": [], "model": None}
+
+# 商品名・ブランドの中の金額らしい文字(Gemini に値段を言わせないための、答えの側の検査)。
+# 「円」は数字(漢数字もふくむ)の直後だけを見る(「円形」「円筒」は通す)
+_MONEY = re.compile(
+    r"[¥￥$＄€£]"
+    r"|[0-9０-９〇一二三四五六七八九十百千万]\s*(円|ドル|万(?![画回台件部枚人歩年時]))"
+    r"|相場|値段|価格|定価|時価|売値|買値|査定額"
+    r"|\b(worth|price[sd]?|msrp|usd|jpy|yen|dollars?)\b", re.IGNORECASE)
+_LINK = re.compile(r"https?://|www\.|@|\.(com|net|jp|org)\b", re.IGNORECASE)
+# 英語名の中の、ASCII に直せる記号(曲がった引用符・ダッシュなど)
+_ASCII_PUNCT = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "–": "-", "—": "-", "‐": "-", "…": "..."})
 
 
 def _prompt(categories: list[str], conditions: list[str]) -> str:
@@ -44,9 +60,26 @@ def _unavailable(reason: str) -> dict:
 
 
 def _text(value, limit: int) -> str | None:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         return None
-    return value.strip()[:limit]
+    value = " ".join(value.split())  # 改行・タブは空白 1 つに
+    return value[:limit] or None
+
+
+def _ascii_name(value: str | None) -> str | None:
+    """英語名を ASCII に落とす(Pokémon → Pokemon、“ ” → ")。英字が 1 つも残らなければ None。
+
+    ASCII でない字が残ると、価格予測の前に翻訳(Gemini。1 本の打ち切りは 28 秒)が品ごとに順番で走るので、
+    査定の中では翻訳に回さない。"""
+    if not value:
+        return None
+    value = unicodedata.normalize("NFKD", value.translate(_ASCII_PUNCT))
+    value = " ".join(value.encode("ascii", "ignore").decode().split())
+    return value if any(c.isalpha() for c in value) else None
+
+
+def _has_money(*values: str | None) -> bool:
+    return any(v and _MONEY.search(v) for v in values)
 
 
 def _box(value) -> list[int] | None:
@@ -72,14 +105,24 @@ def _clean(raw, categories: list[str], conditions: list[str]) -> dict | None:
     title = _text(raw.get("title"), 100)
     if not title:
         return None
-    title_en = _text(raw.get("title_en"), 100)
-    if title_en and not title_en.isascii():  # 日本語が混ざると価格予測の前に翻訳が走るので、英語名としては使わない
-        title_en = None
+    raw_en = _text(raw.get("title_en"), 100)
+    if _has_money(title, raw_en):  # 商品名に値段が書かれていたら、その品は使わない(値段は Gemini に出させない)
+        return None
+    title_en = _ascii_name(raw_en)
+    brand = _text(raw.get("brand"), 80)
+    if brand and (_has_money(brand) or _LINK.search(brand)):
+        brand = None
     category, condition = raw.get("category"), raw.get("condition")
     return {"title": title, "title_en": title_en,
             "category": category if isinstance(category, str) and category in categories else None,
             "condition": condition if isinstance(condition, str) and condition in conditions else None,
-            "brand": _text(raw.get("brand"), 80), "box": _box(raw.get("box_2d"))}
+            "brand": brand, "box": _box(raw.get("box_2d"))}
+
+
+def _has_clue(item: dict) -> bool:
+    """目安を出せるだけの手がかりがあるか。英語名(モデルが読める名前)に加えて、カテゴリかブランドのどちらかが要る。
+    名前だけ・日本語名だけの品にモデルの値を出すと、何の手がかりも無い全体の基準値になってしまうため。"""
+    return bool(item["title_en"]) and bool(item["category"] or item["brand"])
 
 
 def appraise(data: bytes, content_type: str, categories: list[str], conditions: list[str]) -> dict:
@@ -98,7 +141,7 @@ def appraise(data: bytes, content_type: str, categories: list[str], conditions: 
         item = _clean(raw, categories, conditions)
         if item is None:
             continue
-        if ai.check_rules(item["title"] + " " + (item["title_en"] or "")):  # 出品禁止物は候補に出さない
+        if ai.check_rules(" ".join(filter(None, (item["title"], item["title_en"], item["brand"])))):  # 出品禁止物は候補に出さない
             excluded += 1
             continue
         items.append(item)
@@ -107,8 +150,10 @@ def appraise(data: bytes, content_type: str, categories: list[str], conditions: 
 
     for i, item in enumerate(items, start=1):
         item["index"] = i
-        item["estimate"] = ml_gateway.predict_price(item["title_en"] or item["title"], item["category"] or "",
-                                                    item["brand"], item["condition"] or "")
+        # 英語名(ASCII だけ)を渡すので、ml_gateway の中で翻訳の Gemini は呼ばれない。手がかりが足りない品はモデルを呼ばない
+        item["estimate"] = (ml_gateway.predict_price(item["title_en"], item["category"] or "", item["brand"],
+                                                     item["condition"] or "")
+                            if _has_clue(item) else dict(NO_ESTIMATE))
 
     bundle, note = None, None
     if len(items) < bundle_rule.MIN_ITEMS:
