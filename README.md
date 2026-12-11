@@ -212,6 +212,7 @@ tests/             pytest
 | AI ライブ競り(何人かが上限を 1 回入れ、2 番目に高い上限で落札額が決まる。せりふは Gemini、金額は規則) | `POST /auctions`, `GET /auctions/active`, `GET /auctions/{join_code}`, `POST /auctions/{join_code}/bids`, `GET /auctions/{join_code}/me`, `POST /auctions/{join_code}/close-now` | `services/auction_rule.py`, `services/auctions.py`, `services/auction_ai.py` |
 | 規則の試し台(ログインなし。自分で入れた 3 つの数字で、本番と同じ規則を試す。DB・Gemini は使わない) | `POST /ai/negotiation-preview` | `services/negotiation_preview.py` |
 | AI 同士の価格交渉の成績表(規則を 1 万回ずつ回して測った数字) | `GET /ai/info` の `negotiation` | `scripts/simulate_negotiation.py`, `services/negotiation_report.py`, [docs/negotiation_report.md](docs/negotiation_report.md) |
+| AI インタビュー(出品者が 4 問に答えると、答えにある事実だけで「出品者に聞きました」の紹介文を作る。根拠の無い文はサーバーが捨てる。価格の項目は受け取らない) | `POST /ai/story` | `services/ai_story.py` |
 | 写真(アップロード・配信・写真から出品の下書き) | `POST /images`, `GET /images/{id}`, `POST /ai/describe-image` | `services/images.py`, `services/ai.py` |
 | お知らせ(アプリ内) | `GET /me/notifications`, `POST /me/notifications/read-all` | `services/notifications.py` |
 | お知らせをすぐ届ける(WebSocket。commit の後にだけ送る) | `WebSocket /ws` | `routers/realtime.py`, `services/realtime.py` |

@@ -1,0 +1,252 @@
+"""AI インタビュー(POST /ai/story)のテスト:定型文への切り替え・金額と連絡先を伏せること・文ごとの検査・気になる点の保証・追加の質問。"""
+import inspect
+
+from app.services import ai, ai_story
+
+TITLE, BRAND = "ニコン FM2 フィルムカメラ", "Nikon"
+ANSWERS = [
+    {"id": "why", "text": "大学の写真サークルに入ったときに先輩から譲ってもらった"},
+    {"id": "use", "text": "4年間、旅行と学園祭で使った。シャッター音が気持ちいい"},
+    {"id": "weak", "text": "露出計が少しずれるので、明るい所では1段暗めに撮っていた"},
+    {"id": "pass", "text": "デジタルに移ったので。大事に使ってくれる人に"},
+]
+GOOD = [
+    {"text": "大学の写真サークルに入ったとき、先輩から譲ってもらったカメラだそうです。", "from": ["why"]},
+    {"text": "4年間、旅行や学園祭で使われ、シャッター音が気持ちいいとのことです。", "from": ["use"]},
+    {"text": "露出計が少しずれるため、明るい所では1段暗めに撮っていたそうです。", "from": ["weak"]},
+]
+
+
+def _fake(monkeypatch, reply):
+    """Gemini の返事を差し替える。渡されたプロンプトを記録して返す。"""
+    prompts = []
+
+    def fake(prompt, give_up=None):
+        prompts.append((prompt, give_up))
+        return reply
+    monkeypatch.setattr(ai, "_ask_json", fake)
+    return prompts
+
+
+def _build(answers=ANSWERS, extra_question=None):
+    return ai_story.build(TITLE, "Electronics", "Good", BRAND, answers, extra_question)
+
+
+def _masked(answers=ANSWERS):
+    return ai_story._masked_answers(answers)[0]
+
+
+# ---------- Gemini が使えないとき ----------
+def test_without_gemini_key_answers_are_listed_with_labels():
+    out = _build()  # conftest で Gemini のキーは空
+    assert out["source"] == "fallback" and out["follow_up"] is None and out["dropped"] == 0
+    assert out["sentences"][0] == {"text": "入手のきっかけ:大学の写真サークルに入ったときに先輩から譲ってもらった", "from": ["why"]}
+    assert [s["from"] for s in out["sentences"]] == [["why"], ["use"], ["weak"], ["pass"]]
+    assert out["story"].split("\n")[2] == "・気になる点:露出計が少しずれるので、明るい所では1段暗めに撮っていた"
+
+
+def test_timeout_falls_back(monkeypatch):
+    prompts = _fake(monkeypatch, None)  # _ask_json は時間切れのとき None
+    out = _build()
+    assert out["source"] == "fallback" and prompts[0][1] == ai_story.STORY_GIVE_UP_SECONDS == 12.0
+
+
+def test_wrong_shape_falls_back(monkeypatch):
+    for reply in ({"sentences": "文です"}, {"text": "x"}, {"sentences": None}):
+        _fake(monkeypatch, reply)
+        assert _build()["source"] == "fallback", reply
+
+
+# ---------- 金額・連絡先を伏せる ----------
+def test_money_is_masked_before_gemini(monkeypatch):
+    answers = [{"id": "why", "text": "中古屋で3万円で買った"}, {"id": "pass", "text": "¥5,000で売りたい。３万５千円の価値はある"}]
+    prompts = _fake(monkeypatch, None)
+    out = _build(answers)
+    prompt = prompts[0][0]
+    for s in ("3万円", "5,000", "5000", "3万5千円", "35千"):
+        assert s not in prompt and s not in out["story"], s
+    assert "(金額)" in prompt and out["excluded_money"] is True and out["excluded_contact"] is False
+    assert "(金額)" in out["story"]  # 定型文は伏せた後の答えを並べる
+
+
+def test_contact_is_masked_before_gemini(monkeypatch):
+    answers = [{"id": "pass", "text": "質問は 090-1234-5678 か foo.bar@example.com、https://example.com/x まで。www.example.jp も見て"}]
+    prompts = _fake(monkeypatch, {"sentences": [{"text": "質問は(連絡先)までとのことです。", "from": ["pass"]}]})
+    out = _build(answers)
+    for s in ("090", "1234", "example", "foo.bar", "https"):
+        assert s not in prompts[0][0] and s not in out["story"], s
+    assert out["excluded_contact"] is True and out["excluded_money"] is False
+    assert out["source"] == "fallback"  # 連絡先の言葉を含む文は捨てた → 全部落ちた
+
+
+def test_prompt_has_no_price_arguments():
+    for fn in (ai_story.build, ai_story.build_prompt):
+        params = inspect.signature(fn).parameters
+        assert not any("price" in p for p in params), fn
+
+
+# ---------- 検査(guard)----------
+def _guard(sentences, answers=ANSWERS):
+    return ai_story.guard(sentences, _masked(answers), TITLE, BRAND)
+
+
+def test_guard_keeps_grounded_sentences():
+    kept, dropped = _guard(GOOD + [{"text": "Nikon のカメラで、デジタルに移ったので手放すそうです。", "from": ["pass"]}])
+    assert dropped == 0 and len(kept) == 4  # 根拠にある数字(4・1)・英字(Nikon は商品名)・カタカナ(サークル・シャッター)は残る
+
+
+def test_guard_drops_bad_text_and_from():
+    bad = [
+        {"text": "", "from": ["why"]}, {"text": 5, "from": ["why"]}, {"text": "あ" * 81, "from": ["why"]},  # 1
+        {"text": "先輩から譲ってもらったそうです。", "from": []},  # 2:空
+        {"text": "先輩から譲ってもらったそうです。", "from": ["color"]},  # 2:知らない id
+        {"text": "先輩から譲ってもらったそうです。", "from": ["extra"]},  # 2:答えの無い id
+        "文字列だけ",
+    ]
+    kept, dropped = _guard(bad + GOOD[:1])
+    assert dropped == 7 and kept == GOOD[:1]
+
+
+def test_guard_drops_money_and_contact():
+    kept, dropped = _guard([
+        {"text": "先輩から3万円で譲ってもらったそうです。", "from": ["why"]},  # 3:金額の形
+        {"text": "お手頃な価格で譲ってもらったそうです。", "from": ["why"]},  # 3:値段の言葉
+        {"text": "先輩から譲ってもらいました。詳しくは a@b.jp へ。", "from": ["why"]},  # 4
+    ] + GOOD[:1])
+    assert dropped == 3 and kept == GOOD[:1]
+
+
+def test_guard_drops_numbers_not_in_answers():
+    kept, dropped = _guard([
+        {"text": "5年間、旅行と学園祭で使ったそうです。", "from": ["use"]},  # 5 は答えに無い
+        {"text": "1段暗めに撮っていたそうです。", "from": ["use"]},  # 1 は weak の答えにあるが、根拠の use には無い
+        GOOD[1],
+    ])
+    assert dropped == 2 and kept == [GOOD[1]]
+
+
+def test_guard_drops_latin_and_katakana_not_in_answers():
+    kept, dropped = _guard([
+        {"text": "先輩から譲ってもらった Leica だそうです。", "from": ["why"]},  # 6
+        {"text": "シャッター音が気持ちいいヴィンテージだそうです。", "from": ["use"]},  # 7
+        {"text": "nikon のカメラを先輩から譲ってもらったそうです。", "from": ["why"]},  # 大文字小文字は区別しない → 残る
+        {"text": "ーーー先輩から譲ってもらったそうです。", "from": ["why"]},  # 「ー」だけはカタカナ語に数えない → 残る
+    ])
+    assert dropped == 2 and [k["text"][:5] for k in kept] == ["nikon", "ーーー先輩"]
+
+
+def test_guard_drops_hype_and_duplicates():
+    hype_answers = ANSWERS + [{"id": "extra", "text": "限定モデルで、当時は大人気だった"}]
+    kept, dropped = _guard([
+        {"text": "大人気のカメラを先輩から譲ってもらったそうです。", "from": ["why"]},  # 8
+        {"text": "おすすめのカメラだそうです。", "from": ["pass"]},  # 8
+        {"text": "限定モデルで、当時は大人気だったそうです。", "from": ["extra"]},  # 答えにある誇張は残る
+        GOOD[0], dict(GOOD[0]),  # 9:同じ文
+    ], hype_answers)
+    assert dropped == 3 and len(kept) == 2
+
+
+def test_all_dropped_falls_back(monkeypatch):
+    _fake(monkeypatch, {"sentences": [{"text": "大人気の極上カメラです。", "from": ["why"]},
+                                      {"text": "5年使ったそうです。", "from": ["use"]}], "follow_up": "どこで撮りましたか?"})
+    out = _build()
+    assert out["source"] == "fallback" and out["dropped"] == 2 and out["follow_up"] is None
+    assert out["sentences"][0]["text"].startswith("入手のきっかけ:")
+
+
+def test_gemini_reply_shape(monkeypatch):
+    prompts = _fake(monkeypatch, {"sentences": GOOD + [{"text": "大人気です。", "from": ["why"]}],
+                                  "follow_up": "旅行ではどんな場所を撮りましたか?"})
+    out = _build()
+    assert out == {"sentences": GOOD, "story": "".join(s["text"] for s in GOOD), "follow_up": {"text": "旅行ではどんな場所を撮りましたか?"},
+                   "dropped": 1, "excluded_money": False, "excluded_contact": False, "source": "gemini"}
+    prompt = prompts[0][0]
+    assert "[weak] 質問: 使ってわかった気になる点・弱点はありますか? 答え: 露出計" in prompt and "目立った傷や汚れなし" in prompt
+
+
+def test_empty_answers_are_not_in_prompt(monkeypatch):
+    prompts = _fake(monkeypatch, None)
+    _build([{"id": "why", "text": "先輩から"}, {"id": "use", "text": "  "}])
+    assert "[why]" in prompts[0][0] and "[use]" not in prompts[0][0]
+
+
+# ---------- 気になる点の保証 ----------
+def test_weak_answer_is_always_in_story(monkeypatch):
+    _fake(monkeypatch, {"sentences": GOOD[:2], "follow_up": None})
+    out = _build()
+    assert out["source"] == "gemini" and out["sentences"][-1] == {
+        "text": "気になる点(出品者の言葉):露出計が少しずれるので、明るい所では1段暗めに撮っていた", "from": ["weak"]}
+    assert out["story"].endswith("1段暗めに撮っていた")
+
+
+def test_story_is_at_most_400_chars_and_keeps_weak(monkeypatch):
+    long = [{"id": "why", "text": "先輩" * 150}, {"id": "use", "text": "旅行" * 150}, {"id": "weak", "text": "露出計" * 100}]
+    out = _build(long)  # fallback:合計 900 字を超える
+    assert len(out["story"]) <= 400 and any(s["from"] == ["weak"] for s in out["sentences"])
+    sentences = [{"text": "先輩" * 35 + "あいうえおか"[i], "from": ["why"]} for i in range(6)]
+    _fake(monkeypatch, {"sentences": sentences + [{"text": "露出計" * 20 + "だそうです", "from": ["weak"]}]})
+    out = _build(long)
+    assert out["source"] == "gemini" and len(out["story"]) <= 400 and len(out["sentences"]) <= 6
+    assert out["sentences"][-1]["from"] == ["weak"] and out["dropped"] >= 2
+
+
+# ---------- 追加の質問 ----------
+def test_follow_up_rules():
+    answers = _masked()
+    assert ai_story.valid_follow_up("旅行ではどんな場所を撮りましたか?", answers) == "旅行ではどんな場所を撮りましたか?"
+    assert ai_story.valid_follow_up("どこで撮ったのですか", answers) == "どこで撮ったのですか"
+    assert ai_story.valid_follow_up({"text": "付属品はありますか？"}, answers) == "付属品はありますか？"
+    for bad in ("いくらで買いましたか?", "最低価格はありますか?", "LINE を教えてもらえますか?", "撮った場所を教えてください。", "", None, 3,
+                "あ" * 60 + "?"):
+        assert ai_story.valid_follow_up(bad, answers) is None, bad
+    with_extra = _masked(ANSWERS + [{"id": "extra", "text": "海と山"}])
+    assert ai_story.valid_follow_up("旅行ではどんな場所を撮りましたか?", with_extra) is None  # 追加の質問は 1 回だけ
+
+
+def test_extra_question_goes_into_prompt(monkeypatch):
+    prompts = _fake(monkeypatch, {"sentences": [{"text": "旅行では海と山を撮ったそうです。", "from": ["extra"]}],
+                                  "follow_up": "ほかに撮ったものは?"})
+    out = _build(ANSWERS + [{"id": "extra", "text": "海と山"}], "旅行ではどんな場所を撮りましたか?")
+    assert "[extra] 質問: 旅行ではどんな場所を撮りましたか? 答え: 海と山" in prompts[0][0]
+    assert out["follow_up"] is None and out["sentences"][0]["from"] == ["extra"]
+
+
+# ---------- API ----------
+def _post(client, body, headers=None):
+    return client.post("/ai/story", json=body, headers=headers or {})
+
+
+BODY = {"title": TITLE, "category": "Electronics", "condition": "Good", "brand": BRAND, "answers": ANSWERS, "extra_question": None}
+
+
+def test_api_validation(client, users):
+    assert _post(client, BODY).status_code == 401
+    h = users["alice"]
+    for key in ("min_price", "max_price", "price"):
+        assert _post(client, {**BODY, key: 3000}, h).status_code == 422, key
+    assert _post(client, {**BODY, "answers": [{"id": "why", "text": " "}, {"id": "use", "text": ""}]}, h).status_code == 422
+    assert _post(client, {**BODY, "answers": ANSWERS + [{"id": "extra", "text": "海"}]}, h).status_code == 422
+    assert _post(client, {**BODY, "answers": [ANSWERS[0], ANSWERS[0]]}, h).status_code == 422
+    assert _post(client, {**BODY, "answers": [{"id": "color", "text": "白"}]}, h).status_code == 422
+    assert _post(client, {**BODY, "answers": [{"id": "why", "text": "あ" * 301}]}, h).status_code == 422
+    assert _post(client, {**BODY, "answers": []}, h).status_code == 422
+    assert _post(client, {**BODY, "title": ""}, h).status_code == 422
+    assert _post(client, {**BODY, "answers": [{"id": "why", "text": "a", "price": 1}]}, h).status_code == 422
+
+
+def test_api_fallback_shape(client, users):
+    r = _post(client, BODY, users["alice"])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {"sentences", "story", "follow_up", "dropped", "excluded_money", "excluded_contact", "source"}
+    assert body["source"] == "fallback" and body["sentences"][0]["from"] == ["why"] and body["follow_up"] is None
+
+
+def test_api_gemini_shape(client, users, monkeypatch):
+    _fake(monkeypatch, {"sentences": GOOD, "follow_up": "旅行ではどんな場所を撮りましたか?"})
+    body = _post(client, {k: v for k, v in BODY.items() if k != "extra_question"}, users["alice"]).json()
+    assert body["source"] == "gemini" and body["sentences"] == GOOD
+    assert body["follow_up"] == {"text": "旅行ではどんな場所を撮りましたか?"}
+    body = _post(client, {**BODY, "answers": ANSWERS + [{"id": "extra", "text": "海と山"}], "extra_question": "どこを撮りましたか?"},
+                 users["alice"]).json()
+    assert body["follow_up"] is None
