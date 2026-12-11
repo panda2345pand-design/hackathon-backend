@@ -10,6 +10,8 @@ from app.schemas.story import StoryIn, StoryOut
 from app.services import ai_story
 from app.services import images as images_service
 from app.services import items as items_service
+from app.schemas.appraisal import AppraisePhotoIn, AppraisePhotoOut, BundlePriceIn, BundlePriceOut
+from app.services import ai_appraisal, bundle_rule
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -45,6 +47,20 @@ def preview_negotiation(body: S.NegotiationPreviewIn):
 def describe_image(body: S.DescribeImageIn, _: User = Depends(current_user), db: Session = Depends(get_db)):
     image = images_service.get(db, body.image_id)
     return ai.describe_image(image.data, image.content_type, ml_gateway.category_choices(), ml_gateway.condition_choices())
+
+
+@router.post("/appraise-photo", response_model=AppraisePhotoOut)
+def appraise_photo(body: AppraisePhotoIn, _: User = Depends(current_user), db: Session = Depends(get_db)):
+    """写真 1 枚から品(最大 6 品)を見つける。Gemini は品と名前だけ、目安は独自の予測モデル、セット価格は公開の規則。"""
+    image = images_service.get(db, body.image_id)
+    return ai_appraisal.appraise(image.data, image.content_type, ml_gateway.category_choices(),
+                                 ml_gateway.condition_choices())
+
+
+@router.post("/bundle-price", response_model=BundlePriceOut)
+def bundle_price(body: BundlePriceIn, _: User = Depends(current_user)):
+    """セット価格の規則だけ(AI を使わない)。画面は品のチェックを変えるたびにこれを呼ぶ(規則を画面に二重に書かない)。"""
+    return bundle_rule.bundle_price(body.prices)
 
 
 @router.post("/attention")

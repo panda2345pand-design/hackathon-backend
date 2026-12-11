@@ -214,6 +214,8 @@ tests/             pytest
 | AI 同士の価格交渉の成績表(規則を 1 万回ずつ回して測った数字) | `GET /ai/info` の `negotiation` | `scripts/simulate_negotiation.py`, `services/negotiation_report.py`, [docs/negotiation_report.md](docs/negotiation_report.md) |
 | AI インタビュー(出品者が 4 問に答えると、答えにある事実だけで「出品者に聞きました」の紹介文を作る。根拠の無い文はサーバーが捨てる。価格の項目は受け取らない) | `POST /ai/story` | `services/ai_story.py` |
 | 写真(アップロード・配信・写真から出品の下書き) | `POST /images`, `GET /images/{id}`, `POST /ai/describe-image` | `services/images.py`, `services/ai.py` |
+| 写真 1 枚でまとめて査定(Gemini は品と名前・枠だけ、目安は独自の価格予測モデル、値段は出さない) | `POST /ai/appraise-photo` | `services/ai_appraisal.py` |
+| セット価格の規則(AI を使わない。2 点 5%・3 点 8%・4 点以上 10%) | `POST /ai/bundle-price` | `services/bundle_rule.py` |
 | お知らせ(アプリ内) | `GET /me/notifications`, `POST /me/notifications/read-all` | `services/notifications.py` |
 | お知らせをすぐ届ける(WebSocket。commit の後にだけ送る) | `WebSocket /ws` | `routers/realtime.py`, `services/realtime.py` |
 | 教師あり学習:価格予測 | `GET /items/{id}/price-estimate`, `POST /ai/price` | `app/ml/predictor.py`, `ml/train_price.py` |
