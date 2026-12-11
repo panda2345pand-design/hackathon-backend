@@ -53,7 +53,7 @@ UTTC 10期 ハッカソン(AIコース)の課題「次世代フリマアプリ�
 - **交渉の規則**:`app/services/negotiation_rule.py` の `negotiate()`。DB も Gemini も使わない関数で、本番の交渉・試し台・シミュレーションが同じものを呼ぶ。数字は [docs/negotiation_report.md](docs/negotiation_report.md)
 - **WebSocket**:お知らせをその場で届ける。DB に commit できた後にだけ送る。トークンは URL に入れず、つないでから最初のメッセージで送る。切れているあいだは 30 秒ごとの読み込みで動く([設計で決めたこと](#設計で決めたこと)の 9)
 - **機械学習**:価格の目安(Ridge 回帰)と、AI ジャンル・似ている商品(KMeans)。数字と限界は [ml/REPORT.md](ml/REPORT.md)
-- **テスト**:backend は pytest 480 件、frontend は Vitest 285 件。GitHub Actions が main への push とプルリクエストごとに実行する(上のバッジ)
+- **テスト**:backend は pytest 516 件、frontend は Vitest 285 件。GitHub Actions が main への push とプルリクエストごとに実行する(上のバッジ)
 - **設計の正本**:API の仕様は [docs/api.md](docs/api.md)。なぜその形にしたかは [設計で決めたこと](#設計で決めたこと)、できていないことは [正直な限界](#正直な限界)
 
 ## 目次
@@ -370,7 +370,7 @@ tests/             pytest
 - 数字の出どころは `models_ml/price_metrics.json`・`models_ml/cluster_info.json`。学習し直しは `python -m ml.train_price` / `python -m ml.train_cluster`(要 `pip install -r ml/requirements-train.txt` と `data/` のデータ)。
 
 ## テストと CI
-- `pytest` で 480 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、Gemini に渡す項目の一覧がプロンプトの材料と一致し、限度額がプロンプトにも一覧にも入らないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、AI 交渉のせりふを 10 秒であきらめること、買い手 AI のキャラで金額が 1 円も変わらないこと、AI 専属店員に最低価格が渡らないこと・できない約束や根拠のない誇張・説明に無い状態の断定を使わないこと、AI ライブ競りの規則(正直に上限を入れるのが一番得なことの総当たり)・API・せりふの検査、AI インタビューで根拠の無い文・答えに無い数字や金額を捨てること・価格の項目を受け取らないこと、写真でまとめて査定で値段を Gemini に出させないこと・枠の検査・セット価格の規則、ウォームアップ)。
+- `pytest` で 516 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、Gemini に渡す項目の一覧がプロンプトの材料と一致し、限度額がプロンプトにも一覧にも入らないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、AI 交渉のせりふを 10 秒であきらめること、買い手 AI のキャラで金額が 1 円も変わらないこと、AI 専属店員に最低価格が渡らないこと・できない約束や根拠のない誇張・説明に無い状態の断定を使わないこと、AI ライブ競りの規則(正直に上限を入れるのが一番得なことの総当たり)・API・せりふの検査、AI インタビューで根拠の無い文・答えに無い数字や金額を捨てること・価格の項目を受け取らないこと、写真でまとめて査定で値段を Gemini に出させないこと・枠の検査・セット価格の規則、ウォームアップ、MySQL が値の変わらない UPDATE を 0 行と数えても入札の関門が通ること、起動時のマイグレーションを環境変数で止められること、あきらめた Gemini の呼び出しがスレッドを埋めないこと、言葉の途中の「しね」「バカ」を悪口と見ないこと)。
 - テストは SQLite と `AUTH_MODE=dev` で、Gemini のキーが無い状態で動く(`tests/conftest.py`)。
 - GitHub Actions(`.github/workflows/ci.yml`)が、main への push とプルリクエストごとに `pytest` を実行する。結果はこのページの先頭のバッジ。
 
@@ -434,6 +434,7 @@ python -m scripts.backfill_min_price --dry-run  # すでにあるデモ商品の
 | `GEMINI_MODEL` | 使う Gemini のモデル名 |
 | `CORS_ORIGINS` / `CORS_ORIGIN_REGEX` | 画面のオリジンの許可 |
 | `SEED_ON_EMPTY` | `true` のとき、起動時に商品が 1 件も無ければデモデータを入れる |
+| `RUN_MIGRATIONS_ON_STARTUP` | `false` のとき、起動時のマイグレーション(`alembic upgrade head`)を流さない。既定 `true`。DB を前の版に戻す途中で、新しいコードが起動して当て直すのを防ぐ(0003 の巻き戻し手順で使う) |
 | `AUCTION_MEMBER_MODE` | `true` のときだけ、ライブ競りの本番購入モード(`mode: "member"`)の部屋を作れる。既定 `false`(Demo Day は体験モードだけ) |
 | `PUBLIC_BASE_URL` | 写真の URL の先頭に使う、このバックエンドの公開 URL(本番は `https://…`)。空ならリクエストが届いた URL を使う |
 
@@ -444,6 +445,7 @@ python -m scripts.backfill_min_price --dry-run  # すでにあるデモ商品の
 **起動時に自動で実行する**(`app/db_migrate.py` の `run_migrations()`):
 - 空の DB、または印が付いている DB → `upgrade head`(まだの分だけ実行。最新なら何もしない)。
 - テーブルはあるのに `alembic_version` が無い DB(Alembic を入れる前から動いていた本番)→ テーブルには触らず、「baseline(0001)まで適用済み」の印だけ付ける(stamp)。
+- 環境変数 `RUN_MIGRATIONS_ON_STARTUP=false` のときは流さない(巻き戻しの途中用。既定 `true`)。
 - MySQL では名前付きロック(`GET_LOCK`)を取り、Cloud Run のインスタンスが同時に起動しても1つずつ実行する。
 - DB の URL は `alembic.ini` に書かない(URL の中の `%` が ini の記法とぶつかるため)。アプリの接続/環境変数 `DATABASE_URL` をそのまま使う。
 

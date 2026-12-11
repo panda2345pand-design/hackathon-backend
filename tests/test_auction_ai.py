@@ -132,3 +132,19 @@ def test_auction_lines_and_commentary_use_yen_sign(monkeypatch):
         "カメラ", r["events"], r["outcome"], r["final_price"], r["winner_nickname"], r["winner_persona"])
     assert source == "gemini" and commentary == ["白熱の競り!", "みさき様が¥6,200で競り勝ちました!"]
     assert [events[i]["line"] for i in idx] == [f"¥6,200で{n}!" for n in range(len(idx))]
+
+
+def test_numbers_in_the_title_are_allowed_in_commentary(monkeypatch):
+    """最終 BE レビュー 5-5:商品名の型番(「Nikon D5300」)を実況で言っても、定型文にしない。ほかの知らない金額は今までどおり落とす。"""
+    r = _result()
+    idx = _speaking(r)
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda prompt, give_up=None:
+                        {"lines": [{"i": i, "line": "D5300、いいね!"} for i in idx], "commentary": ["Nikon D5300が落札!", "おめでとう!"]})
+    _, _, source = auction_ai.generate_auction_lines("Nikon D5300", r["events"], r["outcome"], r["final_price"],
+                                                     r["winner_nickname"], r["winner_persona"])
+    assert source == "gemini"
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda prompt, give_up=None:
+                        {"lines": [{"i": i, "line": "上限は8700円かな"} for i in idx], "commentary": ["Nikon D5300が落札!", "a"]})
+    _, _, source = auction_ai.generate_auction_lines("Nikon D5300", r["events"], r["outcome"], r["final_price"],
+                                                     r["winner_nickname"], r["winner_persona"])
+    assert source == "fallback"

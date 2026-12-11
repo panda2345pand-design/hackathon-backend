@@ -320,3 +320,9 @@ def test_spaced_phone_and_sns_ids_are_masked(monkeypatch):
     kept, dropped = _guard([{"text": "質問は LINE で受け付けるそうです。", "from": ["pass"]}],
                            [{"id": "pass", "text": "質問は LINE で受け付ける"}])
     assert dropped == 1  # 連絡の手段に触れる文は、答えにあっても使わない
+
+
+def test_online_is_not_masked_as_line_id():
+    """最終 BE レビュー 5-9:「オンライン」の「ライン」を LINE の ID と見て伏せない。「ライン fuuta_0123」は今までどおり伏せる。"""
+    assert ai_story.mask("オンラインのZOZOで買った")[0] == "オンラインのZOZOで買った"
+    assert "fuuta" not in ai_story.mask("ライン fuuta_0123 まで")[0]

@@ -56,9 +56,9 @@ _CONTACT = re.compile(
     r"|https?://\S+|www\.\S+"                  # URL
     r"|[\w-]+\.(?:com|net|org|jp|io|me|info)\b"  # example.com のようなドメイン
     r"|@[A-Za-z0-9_.]{2,}"                     # SNS のアカウント(@fuuta)
-    # LINE・インスタなどの ID(「LINE ID は fuuta_0123」「インスタ fuuta_cam」)
+    # LINE・インスタなどの ID(「LINE ID は fuuta_0123」「インスタ fuuta_cam」)。「オンライン」の「ライン」は見ない(最終 BE レビュー 5-9)
     r"|(?<![A-Za-z])(?:line|instagram|insta|twitter|tiktok|id)(?![A-Za-z])\s*(?:id)?[^A-Za-z0-9\n。]{0,4}?[A-Za-z0-9_.-]{3,}"
-    r"|(?:ライン|インスタグラム|インスタ|ツイッター)\s*(?:id)?[^A-Za-z0-9\n。]{0,4}?[A-Za-z0-9_.-]{3,}"
+    r"|(?<![ァ-ヴー])(?:ライン|インスタグラム|インスタ|ツイッター)\s*(?:id)?[^A-Za-z0-9\n。]{0,4}?[A-Za-z0-9_.-]{3,}"
     # 電話(090-1234-5678 / 090 1234 5678 / 090ー1234ー5678 / (090)1234-5678 / +81 90-1234-5678)。数字の途中からは見ない
     rf"|(?:\+81{_SEP}\(?|(?<!\d)\(?0)\d{{1,4}}\)?{_SEP}\d{{1,4}}{_SEP}\d{{3,4}}(?!\d)",
     re.IGNORECASE,

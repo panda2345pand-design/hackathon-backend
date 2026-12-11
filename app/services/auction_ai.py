@@ -182,6 +182,7 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
     if not speaking:
         return _formatted(fallback_events, fallback_commentary, "fallback")
     allowed = {e["price"] for e in events} | ({final_price} if final_price else set()) | {events[0]["price"]}
+    allowed |= numbers_in(title)  # 商品名の数字(型番・弾の番号)は言ってよい。「Nikon D5300」で全部が定型文になっていた(最終 BE レビュー 5-5)
     data = _ask_json(
         "あなたはフリマアプリの「AI ライブ競り」の実況アナウンサー兼、各参加者の AI 代理人の声優です。\n"
         "価格がせり上がり、上限を超えた人から降りていきました。各参加者のキャラクターの口調で、その場面のひとこと(各40字以内)を書いてください。\n"
