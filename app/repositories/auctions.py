@@ -60,11 +60,18 @@ def bid_by_user(db: Session, auction_id: str, user_id: str) -> AuctionBid | None
 
 def hold_open(db: Session, auction_id: str, now: datetime) -> bool:
     """部屋が受付中(open かつ締切前)なら、その行に書き込みをかけて True(締めの UPDATE と順番を付けるため。値は変えない)。
-    MySQL の行数は「条件に合った行」を数える(SQLAlchemy は MySQL に FOUND_ROWS を付けてつなぐ)。"""
-    r = db.execute(update(Auction).where(Auction.id == auction_id, Auction.status == AUCTION_OPEN,
-                                         Auction.entry_closes_at > now)
-                   .values(status=AUCTION_OPEN))
-    return r.rowcount == 1
+
+    MySQL は、値が変わらない UPDATE の行数を、つなぐときの印(FOUND_ROWS)が無いと 0 と数える。
+    SQLAlchemy の mysql+pymysql はこの印を付けてつなぐ(dialects/mysql/mysqldb.py の create_connect_args。2.0.44 で確認)が、
+    つなぎ方が変わって印が外れても全部の入札が 409 にならないよう、0 行と返ったときは
+    同じ条件の SELECT … FOR UPDATE(ロックをかけて最新の行を読む)で確かめ直す。
+    UPDATE が条件に合う行をロックしているので、確かめ直すあいだに締めが割り込むことはない。SQLite は FOR UPDATE を無視するが、
+    SQLite の行数は「条件に合った行」なので、ここには来ない。"""
+    open_now = (Auction.id == auction_id, Auction.status == AUCTION_OPEN, Auction.entry_closes_at > now)
+    r = db.execute(update(Auction).where(*open_now).values(status=AUCTION_OPEN))
+    if r.rowcount == 1:
+        return True
+    return db.execute(select(Auction.id).where(*open_now).with_for_update()).first() is not None
 
 
 def claim_closing(db: Session, auction_id: str, now: datetime) -> bool:
