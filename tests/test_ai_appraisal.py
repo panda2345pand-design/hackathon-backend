@@ -1,5 +1,7 @@
 """写真でまとめて査定(services/ai_appraisal.py、POST /ai/appraise-photo・POST /ai/bundle-price)のテスト。
 Gemini と価格予測は差し替える(本物は呼ばない)。ここで Gemini が返す答えは、試験用に作業者が書いたもの。"""
+import json
+
 import pytest
 
 from app.services import ai, ai_appraisal, bundle_rule, ml_gateway
@@ -90,13 +92,14 @@ def test_no_items(gemini, predict, items):
 
 # 5
 def test_category_and_condition_outside_choices_become_none(gemini, predict):
-    gemini["answer"] = {"items": [_item(category="家電", condition="Excellent", brand=""),
+    gemini["answer"] = {"items": [_item(category="家電", condition="Excellent"),
                                   _item(title="本", title_en="book", category=["Books"], condition=3, brand=5)]}
     out = _run()
     a, b = out["items"]
-    assert (a["category"], a["condition"], a["brand"]) == (None, None, None)
+    assert (a["category"], a["condition"], a["brand"]) == (None, None, "Nikon")
     assert (b["category"], b["condition"], b["brand"]) == (None, None, None)
-    assert predict["calls"][0] == ("Nikon film camera", "", None, "")  # None のときは空文字で予測に渡す
+    assert predict["calls"] == [("Nikon film camera", "", "Nikon", "")]  # None のときは空文字で予測に渡す
+    assert b["estimate"] == UNAVAILABLE  # カテゴリもブランドも無い品は、モデルを呼ばずに目安なし
 
 
 def test_text_fields_are_trimmed_and_cut(gemini, predict):
@@ -178,11 +181,102 @@ def test_title_en_goes_to_model_without_translation(gemini, monkeypatch):
 
 
 # 10
-def test_japanese_title_en_becomes_none_and_japanese_title_is_used(gemini, predict):
-    gemini["answer"] = {"items": [_item(title="文庫本", title_en="文庫本 paperback")]}
+def test_japanese_title_en_gets_no_estimate_and_no_translation(gemini, predict):
+    gemini["answer"] = {"items": [_item(title="文庫本", title_en="文庫本"), _item(title="マグ", title_en=None),
+                                  _item(title="文庫本", title_en="文庫本 paperback")]}
     out = _run()
-    assert out["items"][0]["title_en"] is None
-    assert predict["calls"][0][0] == "文庫本"
+    a, b, c = out["items"]
+    assert a["title_en"] is None and b["title_en"] is None and c["title_en"] == "paperback"
+    assert a["estimate"] == UNAVAILABLE and b["estimate"] == UNAVAILABLE  # 日本語名を予測に渡さない(渡すと翻訳が走る)
+    assert [call[0] for call in predict["calls"]] == ["paperback"]
+    assert len(gemini["calls"]) == 1
+    assert out["bundle"] is None and out["bundle_note"] == NOTE_NO_ESTIMATE
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("Pokémon cards", "Pokemon cards"),
+    ("Hermès scarf", "Hermes scarf"),
+    ("“The Book” – 2nd ed.", '"The Book" - 2nd ed.'),
+    ("ＳＯＮＹ　Walkman", "SONY Walkman"),   # 全角の英数字・空白
+    ("ポケモン", None),
+    ("…", None),
+])
+def test_title_en_is_folded_to_ascii(gemini, predict, raw, want):
+    gemini["answer"] = {"items": [_item(title_en=raw)]}
+    item = _run()["items"][0]
+    assert item["title_en"] == want
+    if want:
+        assert predict["calls"][0][0] == want and want.isascii()
+    else:
+        assert predict["calls"] == [] and item["estimate"] == UNAVAILABLE
+
+
+# 目安を出すには、英語名に加えてカテゴリかブランドが要る(名前だけの品に、全体の基準値のような目安を出さない)
+@pytest.mark.parametrize("category, brand, available", [
+    ("Electronics", "Nikon", True), ("Electronics", None, True), (None, "Nikon", True), (None, None, False)])
+def test_estimate_needs_category_or_brand(gemini, predict, category, brand, available):
+    gemini["answer"] = {"items": [_item(title="なにか", title_en="thing", category=category, brand=brand),
+                                  _item(title="文庫本", title_en="paperback book", category="Books", brand=None)]}
+    out = _run()
+    first = out["items"][0]
+    assert first["estimate"]["available"] is available and len(predict["calls"]) == (2 if available else 1)
+    if available:
+        assert out["bundle"] is not None and out["bundle_note"] is None
+    else:  # 目安の無い品はセットの計算に入れない
+        assert first["estimate"] == UNAVAILABLE and out["bundle"] is None and out["bundle_note"] == NOTE_NO_ESTIMATE
+
+
+# 商品名に値段が書かれていたら、その品は使わない/ブランドに値段・連絡先があれば null
+@pytest.mark.parametrize("title, title_en", [
+    ("ニコン カメラ 相場8,000円くらい", "Nikon camera"),
+    ("ニコン カメラ 8000円", "Nikon camera"),
+    ("ニコン カメラ 三千円", "Nikon camera"),
+    ("ニコン カメラ 2万", "Nikon camera"),
+    ("ニコン カメラ ¥8,000", "Nikon camera"),
+    ("ニコン カメラ 定価あり", "Nikon camera"),
+    ("ニコン カメラ", "Nikon camera worth $80"),
+    ("ニコン カメラ", "Nikon camera $80"),
+    ("ニコン カメラ", "Nikon camera 80 USD"),
+    ("ニコン カメラ", "Nikon camera, price 8000 yen"),
+])
+def test_item_with_price_in_name_is_dropped(gemini, predict, title, title_en):
+    gemini["answer"] = {"items": [_item(title=title, title_en=title_en), _item(title="文庫本", title_en="paperback book")]}
+    out = _run()
+    assert [it["title"] for it in out["items"]] == ["文庫本"] and out["items"][0]["index"] == 1
+    assert out["excluded_count"] == 0  # 禁止物の数とは別
+    assert predict["calls"] == [("paperback book", "Electronics", "Nikon", "Good")]
+
+
+def test_price_in_every_name_is_no_items(gemini, predict):
+    gemini["answer"] = {"items": [_item(title="カメラ 5000円"), _item(title="本", title_en="book $5")]}
+    _assert_unavailable(_run(), "no_items")
+
+
+@pytest.mark.parametrize("title, title_en", [
+    ("円形のテーブル", "round table"), ("1600万画素 デジカメ", "16MP digital camera"),
+    ("iPhone 13 ケース", "iPhone 13 case"), ("100均の収納ケース", "storage case")])
+def test_names_without_price_are_kept(gemini, predict, title, title_en):
+    gemini["answer"] = {"items": [_item(title=title, title_en=title_en)]}
+    assert _run()["items"][0]["title"] == title
+
+
+@pytest.mark.parametrize("brand", ["¥8,000", "相場 3000円", "https://example.com", "www.example.jp", "shop@example.com",
+                                   "@seller", "example.com"])
+def test_brand_with_price_or_link_becomes_none(gemini, predict, brand):
+    gemini["answer"] = {"items": [_item(brand=brand)]}
+    assert _run()["items"][0]["brand"] is None
+
+
+def test_newlines_in_names_become_spaces(gemini, predict):
+    gemini["answer"] = {"items": [_item(title="本\n連絡は\tこちら", title_en="paper\nback")]}
+    item = _run()["items"][0]
+    assert item["title"] == "本 連絡は こちら" and item["title_en"] == "paper back"
+
+
+def test_prohibited_word_in_brand_is_excluded(gemini, predict):
+    gemini["answer"] = {"items": [_item(title="腕時計", title_en="watch", brand="スーパーコピー"), _item()]}
+    out = _run()
+    assert out["excluded_count"] == 1 and [it["title"] for it in out["items"]] == ["ニコン フィルムカメラ"]
 
 
 # 11
@@ -279,3 +373,62 @@ def test_api_bundle_price(client, users):
                 {"prices": [True, 1000]}, {}):
         r = client.post("/ai/bundle-price", json=bad, headers=users["alice"])
         assert r.status_code == 422, bad
+
+
+# 待ち時間:査定の中では翻訳(1 本 28 秒まで)を呼ばないので、全体は 15 秒の枠に収まる。
+# _ask_json は本物を使い、Gemini を呼ぶ所(_generate)だけを差し替える。写真の問い合わせはすぐ返り、
+# 文字だけの問い合わせ(= 翻訳)は、テストが終わるまで返らない
+@pytest.fixture()
+def slow_text_gemini(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    release, calls = threading.Event(), []
+    state = {"answer": None, "vision_blocks": False}
+
+    def fake_generate(prompt):
+        kind = "vision" if isinstance(prompt, list) else "text"
+        calls.append(kind)
+        if kind == "text" or state["vision_blocks"]:
+            release.wait(60)
+            return SimpleNamespace(text="{}")
+        return SimpleNamespace(text=json.dumps(state["answer"]))
+
+    monkeypatch.setattr(ai, "_gemini", lambda: object())
+    monkeypatch.setattr(ai, "_generate", fake_generate)
+    monkeypatch.setattr(ml_gateway, "_predictor", lambda: _FakePredictor())
+    ai._en_cache.clear()
+    yield state, calls
+    release.set()
+
+
+def test_whole_appraisal_stays_within_15_seconds_without_translation(slow_text_gemini):
+    import time
+    state, calls = slow_text_gemini
+    state["answer"] = {"items": [
+        _item(title="ポケモンカード", title_en="Pokémon cards", category="Other", brand=None),
+        _item(title="エルメス スカーフ", title_en="Hermès scarf", category=None, brand="Hermès"),
+        _item(title="本", title_en="“The Book” – 2nd ed.", category="Books", brand=None),
+        _item(title="文庫本", title_en="文庫本", category="Books", brand=None),
+        _item(title="マグカップ", title_en=None, category="Other", brand=None),
+        _item(title="ニコン フィルムカメラ"),
+    ]}
+    t0 = time.monotonic()
+    out = _run()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 3, elapsed  # 翻訳に回れば、品ごとに最大 28 秒待つ
+    assert calls == ["vision"]  # Gemini は写真の 1 本だけ
+    assert [it["title_en"] for it in out["items"]] == ["Pokemon cards", "Hermes scarf", '"The Book" - 2nd ed.', None, None,
+                                                     "Nikon film camera"]
+    assert [it["estimate"]["available"] for it in out["items"]] == [True, True, True, False, False, True]
+
+
+def test_slow_photo_answer_gives_up_at_the_limit(slow_text_gemini, monkeypatch):
+    import time
+    state, calls = slow_text_gemini
+    state["vision_blocks"] = True
+    monkeypatch.setattr(ai_appraisal, "APPRAISE_GIVE_UP_SECONDS", 0.5)  # 本番は 15 秒。テストを速くするため縮める
+    t0 = time.monotonic()
+    out = _run()
+    assert time.monotonic() - t0 < 2
+    _assert_unavailable(out, "no_answer")

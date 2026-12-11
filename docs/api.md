@@ -609,11 +609,13 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 }
 ```
 - `items`:最大 6 件。`index` は 1 から(写真の札の番号)
-- `title`:100 字まで。`title_en`:英数字と記号だけ(日本語が混ざれば null)。予測モデルには `title_en` を渡す(無ければ `title`。このときは英訳で Gemini が 1 回増える)
+- `title`:100 字まで(改行・タブは空白に)。`title_en`:ASCII に落とした英語名(`Pokémon` → `Pokemon`、曲がった引用符・ダッシュ・全角英数字も直す。英字が残らなければ null)
+- 商品名(`title`・`title_en`)に金額らしい文字(`¥`・`$`・数字の直後の「円」「万」「ドル」・「相場」「価格」「定価」・`worth`・`price`・`USD`・`yen` など)があれば、その品は使わない(値段は Gemini に出させない)。全部が当たれば `no_items`
 - `box`:`[ymin, xmin, ymax, xmax]`。写真の高さ・幅を 1000 としたときの 0〜1000 の整数。長さ 4 の数・範囲内・`ymin < ymax` かつ `xmin < xmax`・面積が全体の 0.5% 以上でなければ null(画面は札を出さず一覧だけにする)
-- `category` / `condition`:`GET /categories` の選択肢にある値か null。`brand`:80 字まで、無ければ null
-- `estimate`:`POST /ai/price` と同じ形。モデルが使えなければ `available: false`
-- `excluded_count`:出品禁止物のキーワード規則(`ai.check_rules`)に当たって外した品の数(出品のときの審査 `POST /ai/check` は別に走る)
+- `category` / `condition`:`GET /categories` の選択肢にある値か null。`brand`:80 字まで、無ければ null。金額らしい文字・URL・メール・`@` があれば null
+- `estimate`:`POST /ai/price` と同じ形。予測モデルには `title_en` を渡す(ASCII だけなので英訳の Gemini は呼ばれない)
+  - 次の品は予測モデルを呼ばず `available: false`(目安を出せない):`title_en` が null(日本語名を渡すと英訳で Gemini が品ごとに走り、15 秒の枠を超えるため)/`category` も `brand` も null(名前だけでは、手がかりの無い全体の基準値になるため)。モデルが使えないときも同じ
+- `excluded_count`:出品禁止物のキーワード規則(`ai.check_rules`。`title`・`title_en`・`brand` を見る)に当たって外した品の数(出品のときの審査 `POST /ai/check` は別に走る)。金額らしい文字で外した品は数えない
 - `bundle`:下の `POST /ai/bundle-price` と同じ形か null。null の理由は `bundle_note`:
   品が 1 つだけ →「2点以上の品が見つかったときにセット価格を出します」/目安が出ない品が 1 つでもある →「目安が出ない品があるため、セット価格は出していません」
 - `data_note`:固定の文。画面は目安額の近くに必ず出す
@@ -624,7 +626,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
  "bundle": null, "bundle_note": null, "data_note": "(上と同じ文)"}
 ```
 - `reason`:`no_gemini` = Gemini が設定されていない/`no_answer` = 15 秒で返らない・形が違う/`no_items` = 品が 1 つも見つからない(全部が禁止物だった場合も。このとき `excluded_count` は外した数)
-- Gemini の呼び出しは 1 回(3 秒を過ぎると同じ問い合わせをもう 1 本出し、先に返った方を使う。最初から 15 秒であきらめる)
+- Gemini の呼び出しは 1 回(3 秒を過ぎると同じ問い合わせをもう 1 本出し、先に返った方を使う。最初から 15 秒であきらめる)。査定の中では英訳を呼ばないので、全体もこの 15 秒に収まる
 
 ### `POST /ai/bundle-price`(ログイン必須。AI を使わない純粋な規則)
 画面は、出品者が品のチェックを変えるたびにこれを呼ぶ(規則を画面に二重に書かない)。
