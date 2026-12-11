@@ -23,7 +23,10 @@ logging.getLogger("alembic").setLevel(logging.INFO)  # どのマイグレーシ�
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    run_migrations(engine)  # テーブルを最新の形にする(Alembic)。すでに最新なら何もしない。詳しくは app/db_migrate.py
+    if settings.run_migrations_on_startup:
+        run_migrations(engine)  # テーブルを最新の形にする(Alembic)。すでに最新なら何もしない。詳しくは app/db_migrate.py
+    else:  # 巻き戻しの途中(rollback_0003.md)。DB の形には触らない
+        logging.getLogger("app").warning("migrations: skipped (RUN_MIGRATIONS_ON_STARTUP=false)")
     if settings.seed_on_empty:
         from scripts import seed
         seed.main()

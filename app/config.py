@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     cors_origin_regex: str = ""
     # true のとき、起動時に商品が1件も無ければデモデータを入れる(Cloud SQL につなぐまでの仮の対応。コンテナ内の SQLite は再起動で消えるため)
     seed_on_empty: bool = False
+    # false のとき、起動時にマイグレーション(alembic upgrade head)を流さない。既定は true(今までどおり)。
+    # 0003 を巻き戻すとき(rollback_0003.md)、DB を 0002 に戻したあとで新しいコードのインスタンスが起動しても、
+    # 0003 を当て直さないようにするため(最終 BE レビュー 5-2)
+    run_migrations_on_startup: bool = True
     # 写真の URL(https://<ここ>/images/<id>)の先頭に使う、このバックエンドの公開 URL。
     # Cloud Run はプロキシの後ろで動くので、リクエストから読める URL が http:// になることがある。本番ではここに https:// の URL を入れる。
     # 空なら、リクエストが届いた URL を使う(ローカル用)
