@@ -150,6 +150,15 @@ def warm_up() -> threading.Thread | None:
 
 # ---------- 0. 商品名を英語にする(価格予測モデルは英語の単語しか知らないため) ----------
 _en_cache: dict[str, str] = {}
+# 英訳を待つのは 8 秒まで。過ぎたら元の商品名のまま予測する(モデルはカテゴリ・ブランド・状態だけで決める。今までと同じ逃げ道)。
+# 呼ばれる道はどれも利用者が待っている:出品(POST /items。価格予測とクラスタで 2 回)、「AI に価格を聞く」(POST /ai/price)、
+# 商品ページの目安(GET /items/{id}/price-estimate)、AI 店員の相場(ai_clerk.market。こちらは 2.5 秒で先に見切る)。
+# AI 交渉・ライブ競りは出品時に保存した目安額を使い、英訳を呼ばない。写真査定は ASCII の英語名を渡すので呼ばない。
+TRANSLATE_GIVE_UP_SECONDS = 8.0
+# 英訳をあきらめた商品名は、しばらく Gemini に聞き直さない。出品では価格予測とクラスタ付与が続けて英訳を求めるので、
+# 1 回目をあきらめた直後の 2 回目でまた 8 秒待たせないため(2026-12-12 の本物の Gemini では、出品の英訳が 3.3〜12.9 秒だった)
+TRANSLATE_RETRY_AFTER_SECONDS = 60.0
+_en_failed: dict[str, float] = {}
 
 
 def title_for_ml(title: str) -> tuple[str, bool]:
@@ -159,13 +168,19 @@ def title_for_ml(title: str) -> tuple[str, bool]:
         return title, False
     if title in _en_cache:
         return _en_cache[title], True
+    failed_at = _en_failed.get(title)
+    if failed_at is not None and time.monotonic() - failed_at < TRANSLATE_RETRY_AFTER_SECONDS:
+        return title, False
     data = _ask_json("次のフリマ商品の名前を、米国のフリマアプリの出品タイトルのような短い英語に直してください。"
                      "ブランド名・型番はそのまま。情報を足さない。\n"
-                     f"商品名: {title}\n" '出力は JSON: {"title_en": "..."}')
+                     f"商品名: {title}\n" '出力は JSON: {"title_en": "..."}', give_up=TRANSLATE_GIVE_UP_SECONDS)
     en = (data or {}).get("title_en")
     if isinstance(en, str) and en.strip():
         _en_cache[title] = en.strip()[:100]
+        _en_failed.pop(title, None)
         return _en_cache[title], True
+    if _gemini():  # Gemini が未設定のときは聞き直しても同じなので、覚えておく意味が無い
+        _en_failed[title] = time.monotonic()
     return title, False
 
 

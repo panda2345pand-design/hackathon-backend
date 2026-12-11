@@ -44,3 +44,12 @@ def item(client, users):
     r = client.post("/items", json=ITEM, headers=users["alice"])
     assert r.status_code == 201, r.text
     return r.json()
+
+
+@pytest.fixture(autouse=True)
+def _forget_failed_translations():
+    """英訳をあきらめた商品名の記録(ai._en_failed)は、テストごとに消す(前のテストの結果を持ち越さない)。"""
+    from app.services import ai
+    ai._en_failed.clear()
+    yield
+    ai._en_failed.clear()

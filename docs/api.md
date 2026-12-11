@@ -47,7 +47,7 @@
 | GET | /me/orders | ✔ | | `{orders:[Order]}` |
 | GET | /me/offers | ✔ | | `{offers:[Offer]}`(自分が出した提案) |
 | POST | /ai/describe | ✔ | `{title, category, condition, brand?, keywords?}` | `{description, source}`(source = `gemini` | `fallback`) |
-| POST | /ai/price | ✔ | `{title, category, brand?, condition}` | PriceEstimate |
+| POST | /ai/price | ✔ | `{title, category, brand?, condition}` | PriceEstimate(日本語の商品名は Gemini で英訳してから予測。英訳は 8 秒であきらめ、元の名前のまま予測する。`GET /items/{id}/price-estimate`・`POST /items` も同じ) |
 | POST | /ai/check | ✔ | `{title, description, category}` | `{ok, reason, source}`(Gemini は 8 秒であきらめ、キーワードの規則だけで `source: fallback`。`POST /items` の審査も同じ) |
 | POST | /ai/negotiate | ✔ | `{item_id, amount}` | `{acceptance: "high"|"mid"|"low", reply, seller_tip, predicted_price, source}` |
 | POST | /images | ✔ | multipart/form-data、フィールド名 `file` | 201 `{id, url, content_type}`(下の「写真」) |
