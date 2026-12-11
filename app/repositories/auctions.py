@@ -21,10 +21,13 @@ def code_exists(db: Session, join_code: str) -> bool:
     return db.scalar(select(Auction.id).where(Auction.join_code == join_code)) is not None
 
 
-def recent(db: Session, limit: int) -> list[Auction]:
-    """開催中を先に(締切の近い順)、次に締めた部屋の新しい順。"""
-    open_rows = list(db.scalars(select(Auction).where(Auction.status != AUCTION_CLOSED)
-                                .order_by(Auction.entry_closes_at.asc()).limit(limit)).all())
+def recent(db: Session, limit: int, now: datetime) -> list[Auction]:
+    """開催中を先に(締切の近い順)、次に締めた部屋の新しい順。
+    締切を過ぎたのにだれも見に来ず open のまま残った部屋は、開催中に数えない(一覧の先頭を占めて、いまの部屋が出なくなっていた。
+    BE レビュー指摘 6)。その部屋は、だれかが GET したときに締まる(一覧の GET では締めない。Gemini を待たせないため)。"""
+    open_rows = list(db.scalars(select(Auction).where(
+        (Auction.status == AUCTION_CLOSING) | ((Auction.status == AUCTION_OPEN) & (Auction.entry_closes_at > now)))
+        .order_by(Auction.entry_closes_at.asc()).limit(limit)).all())
     closed = list(db.scalars(select(Auction).where(Auction.status == AUCTION_CLOSED)
                              .order_by(Auction.created_at.desc()).limit(max(0, limit - len(open_rows)))).all())
     return open_rows + closed
@@ -53,6 +56,15 @@ def bid_by_token(db: Session, auction_id: str, token_hash: str) -> AuctionBid | 
 
 def bid_by_user(db: Session, auction_id: str, user_id: str) -> AuctionBid | None:
     return db.scalar(select(AuctionBid).where(AuctionBid.auction_id == auction_id, AuctionBid.user_id == user_id))
+
+
+def hold_open(db: Session, auction_id: str, now: datetime) -> bool:
+    """部屋が受付中(open かつ締切前)なら、その行に書き込みをかけて True(締めの UPDATE と順番を付けるため。値は変えない)。
+    MySQL の行数は「条件に合った行」を数える(SQLAlchemy は MySQL に FOUND_ROWS を付けてつなぐ)。"""
+    r = db.execute(update(Auction).where(Auction.id == auction_id, Auction.status == AUCTION_OPEN,
+                                         Auction.entry_closes_at > now)
+                   .values(status=AUCTION_OPEN))
+    return r.rowcount == 1
 
 
 def claim_closing(db: Session, auction_id: str, now: datetime) -> bool:

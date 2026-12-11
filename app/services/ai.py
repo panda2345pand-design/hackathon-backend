@@ -268,6 +268,18 @@ def _mentions(text: str, amount: int) -> bool:
     return re.search(rf"¥{amount:,}(?![\d,])", text) is not None
 
 
+def _other_amounts(text: str, amount: int) -> list[int]:
+    """文の中の 3 桁以上の数字のうち、その往復の金額でないもの(_tidy を通したあとの文を見る)。
+    「本当は¥3,500まで考えていますが、¥2,700でどうですか」のように、ほかの金額が混ざったせりふを弾くため(BE レビュー指摘 9)。
+    規則が決めた金額以外は、作り話の「限度」に読めてしまう。"""
+    out = []
+    for m in _AMOUNT.finditer(text):
+        n = int(unicodedata.normalize("NFKC", m.group(2)).replace(",", "").replace("，", ""))
+        if len(str(n)) >= 3 and n != amount:
+            out.append(n)
+    return out
+
+
 def _says(text: str, words: tuple[str, ...]) -> bool:
     """文の中に、その言い方のどれかが入っているか(半角カナ・全角の英数字は、直してから見る)。"""
     plain = unicodedata.normalize("NFKC", text)
@@ -303,9 +315,12 @@ _LIMIT_WORDS = ("限界", "限度", "精一杯", "精いっぱい", "せいい�
                 "ここまで", "までなら", "までしか", "までが", "までで",
                 # 2026-12-12 の本物の Gemini(キャラ付き)で、動いた往復に出た「限度の近く」を匂わせる言い方
                 # (「¥2,700まで奮発するわ。これで手を打ってえな」「全力を尽くして¥3,400に上げます」)
-                "奮発", "全力", "手を打", "目一杯", "めいっぱい", "ありったけ", "出し切")
+                "奮発", "全力", "手を打", "目一杯", "めいっぱい", "ありったけ", "出し切",
+                # BE レビュー指摘 9 が見つけた言いかえ(「¥2,700がマックスです」「もう出されへんで」「¥2,700が最終提示です」「なけなしの¥2,700」)
+                "マックス", "MAX", "Max", "max", "最終", "天井", "いっぱいいっぱい", "財布", "出されへん", "出せへん", "なけなし")
 # 売り手:どの往復でも言わない。「下げられ」は「◯◯まで下げられます」「これ以上は下げられません」の両方に当たる
-SELLER_LIMIT_WORDS = HOLD_WORDS + _LIMIT_WORDS + ("下限", "最低", "底値", "下げられ", "値下げでき", "値引きでき", "安くでき")
+SELLER_LIMIT_WORDS = HOLD_WORDS + _LIMIT_WORDS + ("下限", "最低", "底値", "下げられ", "値下げでき", "値引きでき", "安くでき",
+                                                 "止められ", "頑張れ", "原価")
 # 買い手:どの往復でも言わない(「予算は◯◯まで」「◯◯が上限」)
 BUYER_LIMIT_WORDS = _LIMIT_WORDS + ("上限", "予算", "最高で")
 # 買い手:限度(上限の手前)に着いて動けず、そのあとも上がらない往復でだけ言ってよい(「これ以上は出せません」もここ)
@@ -348,6 +363,7 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
     - 買い手のせりふに「これ以上は難しい」の仲間(BUYER_HOLD_WORDS)が入っている。ただし、限度に着いて同じ金額をくり返し、
       そのあとも金額が上がらない往復だけは通す(_buyer_goes_up_later)
     - 「間を取って」の仲間(MIDDLE_WORDS)が、直前の両者の提示額の真ん中でない金額に付いている(_middle_ok)
+    - その往復の金額のほかに、3 桁以上の数字が入っている(_other_amounts)
     不成立で終わる最後の往復の売り手のせりふは、Gemini の返事を見ずに、決まった文(_decline_line)にする。"""
     got = (data or {}).get("rounds")
     if not isinstance(got, list) or len(got) != len(rounds):
@@ -364,6 +380,8 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
         if not (len(buyer) <= MESSAGE_CHARS_LIMIT and len(seller) <= MESSAGE_CHARS_LIMIT):
             return None
         if not (_mentions(buyer, r["buyer_offer"]) and _mentions(seller, r["seller_ask"])):
+            return None
+        if _other_amounts(buyer, r["buyer_offer"]) or _other_amounts(seller, r["seller_ask"]):
             return None
         if (not buyer_moved and STEP_WORD in buyer) or (not seller_moved and STEP_WORD in seller):
             return None

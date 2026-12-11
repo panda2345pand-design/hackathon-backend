@@ -6,12 +6,14 @@ Create Date: 2026-12-12
 
 足すもの(既存のテーブルには触らない。古いコードが動いたままでも困らない変更だけ):
 - auctions … 部屋 1 つ分(最低落札価格・結果の JSON・member で落札したときの offers への参照)
-- auction_bids … 参加者 1 人分の上限(上限は本人にしか返さない。ゲストの合言葉はハッシュだけを保存)
+- auction_bids … 参加者 1 人分の上限(上限は本人にしか返さない。ゲストの合言葉はハッシュだけを保存)。
+  同じ会員は 1 部屋に 1 席(UNIQUE)。入った時刻は MySQL でもマイクロ秒まで(同額は早い人が勝つ)
 
 0002 と同じく、途中で失敗して先頭からやり直しても止まらないよう、1 つずつ「無ければ作る」にしてある。
 """
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import mysql
 
 revision = "0003"
 down_revision = "0002"
@@ -99,16 +101,18 @@ def upgrade() -> None:
             sa.Column("note", sa.String(60), nullable=False),
             sa.Column("cap", sa.Integer(), nullable=False),
             sa.Column("is_demo_bot", sa.Boolean(), nullable=False),
-            sa.Column("created_at", sa.DateTime(), nullable=False),
+            # 同額のときは早い人が勝つので、MySQL でもマイクロ秒まで持つ(DATETIME(6))
+            sa.Column("created_at", sa.DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"), nullable=False),
             sa.Column("updated_at", sa.DateTime(), nullable=False),
             sa.ForeignKeyConstraint(["auction_id"], ["auctions.id"]),
             sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
             sa.PrimaryKeyConstraint("id"),
             sa.UniqueConstraint("auction_id", "guest_token_hash", name="uq_auction_bids_token"),
+            # 同じ会員は 1 部屋に 1 席(ゲストは user_id が NULL。NULL どうしは重複とみなされない)
+            sa.UniqueConstraint("auction_id", "user_id", name="uq_auction_bids_user"),
             **table_options,
         )
     _create_index("ix_auction_bids_auction_id", "auction_bids", ["auction_id"])
-    _create_index("ix_auction_bids_auction_user", "auction_bids", ["auction_id", "user_id"])
 
 
 def downgrade() -> None:

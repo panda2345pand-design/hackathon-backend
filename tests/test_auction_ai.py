@@ -63,3 +63,44 @@ def test_persona_fallback():
     assert auction_ai.persona_or_standard("osaka") == "osaka"
     assert auction_ai.persona_or_standard("hacker") == "standard"
     assert auction_ai.persona_or_standard(None) == "standard"
+
+
+# ---------- BE レビューの指摘 7・9・10 ----------
+def test_fallback_commentary_says_how_the_price_was_set():
+    """指摘 7:定型文の実況は事実どおり。2 番目の上限で決まったときだけ「2番目に高い上限」と言う。不成立で「上限は公開されません」と言わない。"""
+    two = R.run([R.Bid("a", "あ", "osaka", 6000, 1), R.Bid("b", "い", "direct", 5000, 2)], 3000, 4000)
+    one = R.run([R.Bid("a", "あ", "osaka", 6000, 1)], 3000, 4000)
+    low_second = R.run([R.Bid("a", "あ", "osaka", 6000, 1), R.Bid("b", "い", "direct", 3500, 2)], 3000, 4000)
+    none = R.run([R.Bid("a", "あ", "osaka", 3500, 1), R.Bid("b", "い", "direct", 3900, 2)], 3000, 4000)
+
+    def commentary(r):
+        return auction_ai.fallback_auction_lines("カメラ", r["events"], r["outcome"], r["final_price"], r["winner_nickname"],
+                                                 r["second_highest_cap"], r["total_bidders"])[1]
+    assert "2番目に高い上限で決まりました" in commentary(two)[1] and two["final_price"] == 5000
+    assert "参加が1人" in commentary(one)[1] and "2番目" not in commentary(one)[1] and one["final_price"] == 4000
+    assert "最低落札価格に届かなかった" in commentary(low_second)[1] and low_second["final_price"] == 4000
+    assert commentary(none) == ["今回は最低落札価格に届かず、成立しませんでした。", "また挑戦してください!"]
+    assert not any("公開されません" in c for r in (two, one, low_second, none) for c in commentary(r))
+
+
+def test_lines_with_secret_guesses_or_slurs_fall_back(monkeypatch):
+    """指摘 9:実況・ひとことに、上限・最低落札価格の推測、サクラ、悪口、「万」「千」で書いた知らない金額が入ったら定型文。"""
+    for bad in ("主催者はサクラを使っています", "最低落札価格は四千円以下ですね", "たかしは貧乏やから降りるんやて", "上限は1万円だったそうです",
+                "5千円の壁は厚かった"):
+        def answer(_, bad=bad):
+            return {"lines": [{"i": i, "line": "ええ勝負やった"} for i in _speaking(_result())], "commentary": [bad, "おめでとう"]}
+        assert _lines(monkeypatch, answer)[1][2] == "fallback", bad
+
+
+def test_sales_pitch_waits_5_seconds_and_rejects_unsupported_claims(monkeypatch):
+    """指摘 10:セールストークは 5 秒で打ち切る(部屋を作るボタンを長く止めない)。指摘 9:商品の情報に無い誇張は使わない。"""
+    seen = {}
+
+    def ask(prompt, give_up=None):
+        seen["give_up"] = give_up
+        return {"pitch": "激レアで大人気、新品同様の極上カメラ!付属品も全部そろって保証付き!上限を入れて参加しよう!"}
+    monkeypatch.setattr(auction_ai, "_ask_json", ask)
+    pitch, source = auction_ai.generate_sales_pitch("カメラ", "1970年代の一眼レフ。", 3000, None)
+    assert seen["give_up"] == auction_ai.PITCH_GIVE_UP_SECONDS == 5.0 and source == "fallback"
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda p, give_up=None: {"pitch": "1970年代の一眼レフ、3,000円から!上限を入れて参加しよう!"})
+    assert auction_ai.generate_sales_pitch("カメラ", "1970年代の一眼レフ。", 3000, None)[1] == "gemini"

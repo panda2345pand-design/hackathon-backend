@@ -21,6 +21,13 @@ def _fresh_rate_limits():
     auctions_service.reset_rate_limits()
 
 
+@pytest.fixture()
+def member_mode(monkeypatch):
+    """本番購入モード(member)を使えるようにする(既定は使えない。AUCTION_MEMBER_MODE)。"""
+    from app.config import settings
+    monkeypatch.setattr(settings, "auction_member_mode", True)
+
+
 def make_room(client, headers, **over):
     r = client.post("/auctions", json={**ROOM, **over}, headers=headers)
     assert r.status_code == 201, r.text
@@ -199,7 +206,7 @@ def test_no_sale_when_all_below_reserve(client, users):
     assert me["won"] is False and me["dropped_at_price"] == 3500
 
 
-def test_member_mode_win_creates_accepted_offer_and_purchase_uses_it(client, users, item):
+def test_member_mode_win_creates_accepted_offer_and_purchase_uses_it(client, users, item, member_mode):
     """member の部屋で会員が落札すると、承諾済みの offers ができ、既存の購入がその落札額で通る。"""
     room = make_room(client, users["alice"], item_id=item["id"], mode="member", start_price=3000, reserve_price=3500)
     code = room["join_code"]
@@ -226,7 +233,7 @@ def test_member_mode_win_creates_accepted_offer_and_purchase_uses_it(client, use
     assert client.get(f"/auctions/{code}/me", headers=users["bob"]).json()["can_purchase"] is False  # 売れたあと
 
 
-def test_member_room_only_for_own_item(client, users, item):
+def test_member_room_only_for_own_item(client, users, item, member_mode):
     r = client.post("/auctions", json={**ROOM, "item_id": item["id"], "mode": "member"}, headers=users["bob"])
     assert r.status_code == 403 and r.json()["detail"]["code"] == "not_seller"
 
@@ -283,7 +290,7 @@ def test_rate_limit_per_person_and_per_ip(client, users, monkeypatch):
     assert place(client, code, "別の場所", 4000, token=tokens[8], headers={"X-Forwarded-For": "198.51.100.9"}).status_code == 200
 
 
-def test_member_room_refuses_demo_bots(client, users, item):
+def test_member_room_refuses_demo_bots(client, users, item, member_mode):
     """お金が動く部屋(member)に仕込みの代理人は入れない(本物の買い手の落札額を押し上げる、さくら入札になる)。"""
     r = client.post("/auctions", json={**ROOM, "item_id": item["id"], "mode": "member", "seed_demo_bots": True},
                     headers=users["alice"])
@@ -309,3 +316,125 @@ def test_short_guest_token_is_replaced(client, users):
     code = make_room(client, users["alice"])["join_code"]
     r = place(client, code, "ふうた", 4000, token="abc").json()
     assert r["guest_token"] != "abc" and len(r["guest_token"]) >= 20
+
+
+def test_member_mode_is_off_by_default(client, users, item):
+    """Demo Day は体験モードだけ:AUCTION_MEMBER_MODE が false(既定)なら、本番購入モードの部屋は作れない。"""
+    from app.config import settings
+    assert settings.auction_member_mode is False
+    r = client.post("/auctions", json={**ROOM, "item_id": item["id"], "mode": "member"}, headers=users["alice"])
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "member_mode_unavailable",
+                                                          "message": "本番購入モードの競りは準備中です"}
+    db = SessionLocal()
+    try:
+        assert db.query(Auction).count() == 0
+    finally:
+        db.close()
+    assert make_room(client, users["alice"], item_id=item["id"])["mode"] == "guest"  # 体験モードは今までどおり
+
+
+# ---------- BE レビュー(review_major_be.md)の指摘 4・5・6・11・13・15 ----------
+def test_same_member_twice_at_once_gets_one_seat(client, users, item, member_mode, monkeypatch):
+    """指摘 4:同じ会員の入札が同時に 2 本届いても 1 席だけ(UNIQUE (auction_id, user_id))。2 本目は 409 duplicate_bid。"""
+    from app.repositories import auctions as repo
+    code = make_room(client, users["alice"], item_id=item["id"], mode="member")["join_code"]
+    assert place(client, code, "ボブ", 6000, headers=users["bob"]).status_code == 200
+    monkeypatch.setattr(repo, "bid_by_user", lambda db, a, u: None)  # 「まだ入れていない」と読んだ 2 本目(同時に届いた形)
+    r = place(client, code, "ボブ", 9000, headers=users["bob"])
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "duplicate_bid"
+    assert [p["nickname"] for p in client.get(f"/auctions/{code}").json()["participants"]] == ["ボブ"]
+
+
+def test_same_second_same_cap_earlier_bid_wins(client, users):
+    """指摘 13:同じ秒に入った同額は、マイクロ秒まで見て先に入った人が勝つ(ID の順ではない)。"""
+    code = make_room(client, users["alice"])["join_code"]
+    a = place(client, code, "あ", 5000).json()["bid_id"]
+    b = place(client, code, "い", 5000).json()["bid_id"]
+    first, later = (a, b) if a > b else (b, a)  # ID の大きいほうを「先に入った」ことにする(ID の順なら負ける側)
+    db = SessionLocal()
+    try:
+        from app.models.auction import AuctionBid
+        base = auctions_service._now()
+        db.get(AuctionBid, first).created_at = base.replace(microsecond=100_000)
+        db.get(AuctionBid, later).created_at = base.replace(microsecond=900_000)
+        db.commit()
+        db.expire_all()
+        assert db.get(AuctionBid, first).created_at.microsecond == 100_000  # マイクロ秒が残る
+    finally:
+        db.close()
+    assert close(client, code, users["alice"])["result"]["winner_bid_id"] == first
+
+
+def test_bid_racing_with_close_is_refused_not_lost(client, users, monkeypatch):
+    """指摘 5:入札の途中で締めが先に通ったら、その入札は 200 にせず 409。参加者にも結果にも入らない。"""
+    from app.repositories import auctions as repo
+    code = make_room(client, users["alice"])["join_code"]
+    place(client, code, "先の人", 4000)
+    real_count = repo.count_bids
+
+    def close_in_between(db, auction_id):
+        n = real_count(db, auction_id)
+        other = SessionLocal()
+        try:  # 別のリクエストが締めはじめた(open → closing)
+            assert repo.claim_closing(other, auction_id, auctions_service._now())
+            other.commit()
+        finally:
+            other.close()
+        return n
+    monkeypatch.setattr(repo, "count_bids", close_in_between)
+    r = place(client, code, "ぎりぎりの人", 9000)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "auction_closed"
+    monkeypatch.setattr(repo, "count_bids", real_count)
+    assert [p["nickname"] for p in client.get(f"/auctions/{code}").json()["participants"]] == ["先の人"]
+
+
+def test_active_list_skips_rooms_left_open_after_deadline(client, users):
+    """指摘 6:締切を過ぎたのに open のまま残った部屋は、一覧の開催中に数えない(いまの部屋が一覧から押し出されない)。"""
+    stale = [make_room(client, users["alice"], title=f"古い部屋{i}")["join_code"] for i in range(10)]
+    db = SessionLocal()
+    try:
+        for a in db.query(Auction).filter(Auction.join_code.in_(stale)):
+            a.entry_closes_at = auctions_service._now() - timedelta(hours=3)
+        db.commit()
+    finally:
+        db.close()
+    now_code = make_room(client, users["alice"], title="いま開催中")["join_code"]
+    rows = client.get("/auctions/active").json()["auctions"]
+    assert [r["join_code"] for r in rows] == [now_code]
+    # 古い部屋は、だれかが GET したときに締まり、締めた部屋として一覧に戻る
+    client.get(f"/auctions/{stale[0]}")
+    codes = [r["join_code"] for r in client.get("/auctions/active").json()["auctions"]]
+    assert codes[0] == now_code and stale[0] in codes
+
+
+def test_new_seats_without_token_are_limited_per_ip(client, users, monkeypatch):
+    """指摘 11:合言葉なしの初めての入札(新しい席)は、IP ごとに 1 分 60 回まで。合言葉のある上書きは数えない。"""
+    assert auctions_service.NEW_SEAT_IP_RATE_LIMIT == 60
+    monkeypatch.setattr(auctions_service, "NEW_SEAT_IP_RATE_LIMIT", 3)
+    code = make_room(client, users["alice"])["join_code"]
+    venue = {"X-Forwarded-For": "203.0.113.7"}
+    tokens = [place(client, code, f"人{i}", 4000, headers=venue).json()["guest_token"] for i in range(3)]
+    r = place(client, code, "4人目", 4000, headers=venue)
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "rate_limited"
+    assert place(client, code, "人0", 4500, token=tokens[0], headers=venue).status_code == 200  # 上書きは通る
+    assert place(client, code, "別の場所", 4000, headers={"X-Forwarded-For": "198.51.100.9"}).status_code == 200
+
+
+@pytest.mark.parametrize("nickname,note,ok", [
+    ("ねこ好き", "子猫のために!", True), ("ふうた", "現金で払うで", True), ("ふうた", "口座から出します", True),
+    ("しね", "", False), ("ふうた", "FUCK", False), ("ふうた", "連絡は taro@example.com", False),
+    ("ふうた", "090-1234-5678 まで", False),
+])
+def test_bid_words_only_block_abuse_and_personal_info(client, users, nickname, note, ok):
+    """指摘 15:ニックネームとひとことは、出品禁止物の規則ではなく、悪口と個人情報だけを弾く。"""
+    code = make_room(client, users["alice"])["join_code"]
+    r = place(client, code, nickname, 4000, note=note)
+    assert (r.status_code == 200) is ok, r.text
+    if not ok:
+        assert r.json()["detail"]["code"] == "prohibited"
+
+
+def test_room_title_still_uses_the_listing_rules(client, users):
+    """部屋の商品名・説明は出品と同じなので、出品禁止物の規則も使う。"""
+    r = client.post("/auctions", json={**ROOM, "title": "子猫", "description": "生体の子猫です"}, headers=users["alice"])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "prohibited"

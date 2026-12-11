@@ -2,7 +2,7 @@
 
 役割の分担(1対1 の AI 交渉と同じ):
 - 誰が勝つか・いくらか → 規則(auction_rule)。Gemini は関わらない。
-- せりふ → Gemini。10 秒で返らない・形がおかしい・出してはいけない金額を言った、のどれかなら、キャラ別の定型文に切り替える。
+- せりふ → Gemini。10 秒(セールストークは 5 秒)で返らない・形がおかしい・出してはいけない金額を言った、のどれかなら、キャラ別の定型文に切り替える。
 Gemini に渡すのは、画面に出してよい値だけ(商品名・開始価格・各人が降りた価格・落札額・ニックネーム・キャラ・ひとこと)。
 勝者の上限と最低落札価格は渡さない(知らない金額は言えない)。それでも言い間違いに備えて、返ってきた文の金額を全部確かめる。
 """
@@ -11,6 +11,7 @@ import re
 import unicodedata
 
 from app.services.ai import _ask_json, check_rules
+from app.services.ai_clerk import numbers_in
 
 # Gemini を待つ秒数。はじめは 6 秒にしていたが、本物の Gemini(2026-12-12、ローカル)ではセールストークも締めのせりふも
 # 7〜10 秒かかり、2 回とも定型文になった(Gemini の文が 1 本も出なかった)。1 対 1 の AI 交渉と同じ 10 秒にそろえる。
@@ -19,6 +20,15 @@ from app.services.ai import _ask_json, check_rules
 #   その間にほかの人が GET すると status=closing が返る(画面は「締切!AI 代理人が競りの準備をしています…」を出す)
 # 裏のスレッドで後から書く案は採らない:Cloud Run はリクエストを返したあと CPU を止めるので、続きが動く保証が無い
 GIVE_UP_SECONDS = 10.0
+# セールストークだけは 5 秒にする:10 秒待っても実測 4 回とも間に合わなかった(BE レビュー指摘 10)。
+# 部屋を作るボタンを長く止めないことを優先し、間に合わなければ定型文ですぐ部屋を作る
+PITCH_GIVE_UP_SECONDS = 5.0
+# セールストークと実況に入っていたら使わない言葉。
+# - 誇張・商品の情報に無い断定(商品名・説明にその言葉があれば通す)。店員(ai_clerk.HYPE_WORDS)と同じ考え方
+# - 大画面に出せない話題(だれかの上限・最低落札価格の推測、サクラ、悪口)。BE レビュー指摘 9
+PITCH_CLAIM_WORDS = ("大人気", "人気", "極上", "最高品質", "最高級", "激レア", "レア", "希少", "入手困難", "プレミア", "新品同様",
+                     "限定", "超美品", "美品", "新品", "未使用", "未開封", "保証", "付属品", "完動", "破格", "絶対")
+LINE_NG_WORDS = ("上限", "最低落札", "サクラ", "さくら", "仕込み", "やらせ", "ヤラセ", "貧乏", "ケチ", "死ね", "バカ")
 LINE_CHARS, LINE_CHARS_LIMIT = 40, 60
 COMMENTARY_CHARS_LIMIT = 80
 PITCH_CHARS_LIMIT = 220
@@ -63,18 +73,26 @@ def _fallback_pitch(title: str, start_price: int, ai_market_price: int | None) -
 def generate_sales_pitch(title: str, description: str, start_price: int, ai_market_price: int | None) -> tuple[str, str]:
     """AI 専属店員の攻めの実演販売トーク(2〜3文)。返り値は (トーク, "gemini" | "fallback")。"""
     allowed = {start_price} | ({ai_market_price} if ai_market_price else set())
+    allowed |= numbers_in(f"{title}\n{description}")  # 商品名・説明の数字(年代・型番)は書いてよい
     data = _ask_json(
         "あなたはテレビ通販の実演販売のような、熱量の高い名物店員です。フリマアプリのライブ競りの開始前に、次の商品を2〜3文で紹介してください。\n"
         "条件:日本語で合計120字以内。商品説明にない事実(付属品・サイズ・新品など)を足さない。金額に触れるなら下の2つだけ。"
         "最後は「上限を入れて参加しよう」という呼びかけ。\n"
         f"商品名: {title}\n商品説明: {description[:300] or 'なし'}\n開始価格: {_yen(start_price)}\n"
         f"AI の相場予測: {_yen(ai_market_price)}\n"
-        '出力は JSON: {"pitch": "..."}', give_up=GIVE_UP_SECONDS)
+        '出力は JSON: {"pitch": "..."}', give_up=PITCH_GIVE_UP_SECONDS)
     pitch = (data or {}).get("pitch")
     if isinstance(pitch, str) and 10 <= len(pitch.strip()) <= PITCH_CHARS_LIMIT and _amounts_ok(pitch, allowed) \
-            and not check_rules(pitch):
+            and not check_rules(pitch) and not unsupported_claims(pitch, f"{title}\n{description}"):
         return pitch.strip(), "gemini"
     return _fallback_pitch(title, start_price, ai_market_price), "fallback"
+
+
+def unsupported_claims(text: str, source: str) -> list[str]:
+    """セールストークの中の誇張・断定の言葉のうち、商品名・説明に無いもの(空なら問題なし)。"""
+    plain = lambda t: unicodedata.normalize("NFKC", t).lower()  # noqa: E731
+    got, src = plain(text), plain(source)
+    return [w for w in PITCH_CLAIM_WORDS if plain(w) in got and plain(w) not in src]
 
 
 # ---------- 実況・脱落のひとこと ----------
@@ -83,20 +101,32 @@ _NUMBER = re.compile(r"\d[\d,]*")
 
 def _amounts_ok(text: str, allowed: set[int]) -> bool:
     """文に出てくる数字(3 桁以上 = 金額らしいもの)が、すべて出してよい金額か。全角数字・「1,000」の形も見る。
-    2 桁以下(「2人」「残り2人」など)は金額ではないので見ない。"""
+    2 桁以下(「2人」「残り2人」など)は金額ではないので見ない。「1万円」「5千円」の書き方も見る(BE レビュー指摘 9)。"""
     for m in _NUMBER.finditer(unicodedata.normalize("NFKC", text)):
         digits = m.group().replace(",", "")
         if len(digits) >= 3 and int(digits) not in allowed:
             return False
-    return True
+    return numbers_in(text) <= allowed
 
 
 def _clean(text) -> str | None:
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 
+def how_price_was_set(final_price: int | None, second_highest_cap: int | None, total_bidders: int | None) -> str:
+    """落札額の決まり方を、事実どおりに 1 文で言う(実況の 2 行目)。
+    2 番目に高い上限で決まったのは、2 番目の上限が最低落札価格以上だったときだけ。入札が 1 人のときと、2 番目が最低落札価格に
+    届かなかったときは、出品者が決めた最低落札価格で決まる(はじめはいつも「2番目に高い上限で」と言っていた。BE レビュー指摘 7)。"""
+    if second_highest_cap is not None and final_price is not None and final_price <= second_highest_cap:
+        return "落札額は2番目に高い上限で決まりました。正直に上限を入れるのがいちばん得です。"
+    if not second_highest_cap:
+        return "参加が1人だったので、出品者が決めた最低落札価格で落札です。"
+    return "2番目の上限が最低落札価格に届かなかったので、出品者が決めた最低落札価格で落札です。"
+
+
 def _fallback_lines(events: list[dict], outcome: str, final_price: int | None, title: str,
-                    winner_nickname: str | None) -> tuple[list[dict], list[str]]:
+                    winner_nickname: str | None, second_highest_cap: int | None = None,
+                    total_bidders: int | None = None) -> tuple[list[dict], list[str]]:
     seen: dict[str, int] = {}
     out = []
     for e in events:
@@ -114,16 +144,18 @@ def _fallback_lines(events: list[dict], outcome: str, final_price: int | None, t
         out.append({**e, "line": line})
     if outcome == "sold":
         commentary = [f"「{title[:20]}」、{winner_nickname}さんが{_yen(final_price)}で落札!",
-                      "落札額は2番目に高い上限で決まりました。正直に上限を入れるのがいちばん得です。"]
+                      how_price_was_set(final_price, second_highest_cap, total_bidders)]
     else:
-        commentary = ["今回は最低落札価格に届かず、成立しませんでした。", "入れた上限はだれにも公開されません。また挑戦してください!"]
+        # 「入れた上限はだれにも公開されません」とは言わない:不成立のときは全員の上限が「降りた価格」として画面に出る
+        commentary = ["今回は最低落札価格に届かず、成立しませんでした。", "また挑戦してください!"]
     return out, commentary
 
 
 def fallback_auction_lines(title: str, events: list[dict], outcome: str, final_price: int | None,
-                           winner_nickname: str | None) -> tuple[list[dict], list[str], str]:
+                           winner_nickname: str | None, second_highest_cap: int | None = None,
+                           total_bidders: int | None = None) -> tuple[list[dict], list[str], str]:
     """Gemini を呼ばずに定型文だけで埋める(closing のまま止まった部屋を引き取るとき。すぐ締めたいので待たない)。"""
-    out, commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname)
+    out, commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname, second_highest_cap, total_bidders)
     return out, commentary, "fallback"
 
 
@@ -136,14 +168,16 @@ def _speaker(e: dict, notes: dict) -> str:
 
 def generate_auction_lines(title: str, events: list[dict], outcome: str, final_price: int | None,
                            winner_nickname: str | None, winner_persona: str | None,
-                           notes: dict[str, str] | None = None) -> tuple[list[dict], list[str], str]:
+                           notes: dict[str, str] | None = None, second_highest_cap: int | None = None,
+                           total_bidders: int | None = None) -> tuple[list[dict], list[str], str]:
     """各イベントにせりふ(line)を入れ、実況 2 行を作る。返り値は (events, commentary, "gemini" | "fallback")。
 
     notes = {bid_id: 参加者のひとこと}(キャラに合わせたせりふの材料。金額の計算には関係ない)。
     Gemini の返事は全部確かめ、1 つでもだめなら全部を定型文にする(半分だけ Gemini、は口調が混ざって不自然なため)。
     """
     notes = notes or {}
-    fallback_events, fallback_commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname)
+    fallback_events, fallback_commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname,
+                                                           second_highest_cap, total_bidders)
     speaking = [{**e, "_i": i} for i, e in enumerate(events) if e["kind"] in ("drop", "sold")]
     if not speaking:
         return fallback_events, fallback_commentary, "fallback"
@@ -154,6 +188,8 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
         "kind=drop は降りるときの潔い・悔しいひとこと。kind=sold は落札した人の喜びのひとこと。note は参加者が入れたひとことで、内容に軽く触れてよい。\n"
         "実況(commentary)は2行(各60字以内)で、会場を盛り上げる。\n"
         "禁止:下に無い金額を書く・だれかの上限を推測して書く・人を傷つける言葉。金額を書くなら price の値か落札額だけ。\n"
+        "実況とひとことでは、落札額の決まり方・だれかの上限・最低落札価格には触れない(「上限」「最低落札」という言葉を使わない。"
+        "決まり方は画面に別に出す)。サクラ・仕込み・やらせの話をしない。\n"
         f"商品名: {title}\n結果: {'落札' if outcome == 'sold' else '不成立'}\n落札額: {_yen(final_price)}\n"
         f"落札者: {winner_nickname or 'なし'}({PERSONA_LABELS[persona_or_standard(winner_persona)] if winner_persona else 'なし'})\n"
         "場面:\n" + "\n".join(_speaker(e, notes) for e in speaking) + "\n"
@@ -166,6 +202,11 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
     return merged, commentary, "gemini"
 
 
+def _has_ng(text: str) -> bool:
+    plain = unicodedata.normalize("NFKC", text)
+    return any(w in plain for w in LINE_NG_WORDS)
+
+
 def _valid(data: dict | None, speaking: list[dict], allowed: set[int]) -> tuple[dict[int, str], list[str]] | None:
     if not data or not isinstance(data.get("lines"), list) or not isinstance(data.get("commentary"), list):
         return None
@@ -175,11 +216,13 @@ def _valid(data: dict | None, speaking: list[dict], allowed: set[int]) -> tuple[
         if not isinstance(row, dict) or row.get("i") not in want:
             return None
         text = _clean(row.get("line"))
-        if not text or len(text) > LINE_CHARS_LIMIT or not _amounts_ok(text, allowed) or check_rules(text):
+        if not text or len(text) > LINE_CHARS_LIMIT or not _amounts_ok(text, allowed) or check_rules(text) \
+                or _has_ng(text):
             return None
         lines[row["i"]] = text
     commentary = [_clean(c) for c in data["commentary"]]
     if set(lines) != want or len(commentary) != 2 or any(not c or len(c) > COMMENTARY_CHARS_LIMIT
-                                                          or not _amounts_ok(c, allowed) or check_rules(c) for c in commentary):
+                                                          or not _amounts_ok(c, allowed) or check_rules(c) or _has_ng(c)
+                                                          for c in commentary):
         return None
     return lines, commentary
