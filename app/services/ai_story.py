@@ -6,11 +6,12 @@
 
 設計の考え方:
 - AI が書いてよいのは答えにある事実だけ。Gemini には文ごとに根拠の答えの id(from)を付けさせ、サーバーが 1 文ずつ検査して、
-  根拠の答えに無い数字・英字の語・カタカナ語・誇張の語を含む文は捨てる(guard)。
+  根拠の答えに無い数字・英字の語・カタカナ語・誇張の語・断定(状態・付属品・来歴・保証・動作)を含む文は捨てる(guard)。
   機械では捕まえられない作り足し(答えに無い「大切に使った」のような言い回し)は残りうる。最後は出品者が承認して説明欄に入れる。
 - 値段は物語に入れない。入力に価格の項目は無く(schemas/story.py で extra="forbid")、答えの中の金額・連絡先は
   Gemini に渡す前に「(金額)」「(連絡先)」に置き換える(mask)。値段は「AI に交渉を任せる」の公開規則で決まる。
-- 気になる点(weak)に答えがあれば、物語に必ず入れる(ensure_weak)。良いことだけの紹介文にしない。
+- 気になる点(weak)に答えがあれば、物語に必ず入れる(ensure_weak)。from の札ではなく文の中身で見て、入っていなければ原文を足す。
+  弱点を打ち消す・やわらげる文は捨てる。良いことだけの紹介文にしない。
 - Gemini が使えない・12 秒で返らない・形が違う・検査で文が全部落ちたときは、答えを「label:答え」で並べるだけ(source="fallback")。
   AI が書いたようには見せない。
 - ログには答えの中身を出さない(件数と所要時間だけ)。
@@ -49,24 +50,56 @@ MONEY_MASK, CONTACT_MASK = "(金額)", "(連絡先)"
 
 # ---------- 伏せる文字の形 ----------
 # 連絡先を先に伏せる(URL の中の数字・記号を金額と見ないため)
+_SEP = r"[\s\-ー−‐–—.]?"  # 電話の区切り(ハイフン・長音・空白・点)
 _CONTACT = re.compile(
     r"[\w.+-]+@[\w-]+\.[\w.]+"                 # メール
     r"|https?://\S+|www\.\S+"                  # URL
-    r"|0\d{1,4}-?\d{1,4}-?\d{3,4}"             # 電話
+    r"|[\w-]+\.(?:com|net|org|jp|io|me|info)\b"  # example.com のようなドメイン
+    r"|@[A-Za-z0-9_.]{2,}"                     # SNS のアカウント(@fuuta)
+    # LINE・インスタなどの ID(「LINE ID は fuuta_0123」「インスタ fuuta_cam」)
+    r"|(?<![A-Za-z])(?:line|instagram|insta|twitter|tiktok|id)(?![A-Za-z])\s*(?:id)?[^A-Za-z0-9\n。]{0,4}?[A-Za-z0-9_.-]{3,}"
+    r"|(?:ライン|インスタグラム|インスタ|ツイッター)\s*(?:id)?[^A-Za-z0-9\n。]{0,4}?[A-Za-z0-9_.-]{3,}"
+    # 電話(090-1234-5678 / 090 1234 5678 / 090ー1234ー5678 / (090)1234-5678 / +81 90-1234-5678)。数字の途中からは見ない
+    rf"|(?:\+81{_SEP}\(?|(?<!\d)\(?0)\d{{1,4}}\)?{_SEP}\d{{1,4}}{_SEP}\d{{3,4}}(?!\d)",
+    re.IGNORECASE,
 )
 _MONEY = re.compile(
     r"[¥$]\s*\d[\d,.]*\s*[万千百]?"             # ¥5,000 / $20(NFKC で ￥→¥・＄→$)
-    r"|\d[\d,.万千百]*\s*(?:円|ドル)"           # 5,000円 / 3万円 / 3万5千円 / 20ドル
+    r"|\d[\d,.万千百億]*\s*(?:円|ドル|yen|jpy|usd|dollars?|ウォン|ユーロ|元)"  # 5,000円 / 3万円 / 20000yen / 200 dollars
+    r"|(?:usd|jpy|us\$)\s*\d[\d,.]*"             # USD 200
     r"|[〇一二三四五六七八九十百千万億]+円"      # 三千円
+    r"|\d[\d,.]*\s*[万千](?:\s*\d[\d,.]*\s*[千百]?)?(?:\s*円)?"  # 円の付かない「3万」「3万5千」「8千」(「1万回」も伏せる。安全な側)
+    r"|[一二三四五六七八九十百]+[万千]"           # 二万・三千
+    # 単位の無い 3 桁以上の数字でも、値段の言葉の近くなら伏せる(「5000で買った」「定価は12000」「最低でも 2000」)
+    # (値段の言葉は残し、数字だけを伏せる。pre の組は _mask_money で戻す)
+    r"|(?P<pre>(?:定価|最低|元値|予算|値段|価格|相場|購入額|買値|売値)[^。\n\d]{0,6})\d[\d,.]{2,}"
+    r"|\d[\d,.]{2,}(?=\s*(?:で買|で購入|で売|で譲|くらい|ぐらい|ほど|以上|以下|前後))",
+    re.IGNORECASE,
 )
 _MONEY_WORDS = ("円", "値段", "価格", "金額", "値下げ", "割引", "相場")
 _HYPE_WORDS = ("大人気", "人気", "極上", "最高", "激レア", "レア", "希少", "入手困難", "プレミア", "新品同様", "限定", "超美品",
                "お買い得", "お得", "おすすめ")
 _FOLLOW_UP_NG = ("値段", "価格", "金額", "円", "いくら", "最低", "値下げ", "予算", "住所", "本名", "氏名", "電話", "メール", "line",
                  "連絡先")
+# 答えに無い断定(状態・付属品・来歴・保証・動作)。文にどれかの語があれば、同じ組の語が根拠の答えにあるときだけ通す。
+# 数字・英字・カタカナの検査では、漢字とひらがなだけの作り足し(「傷なし」「箱と説明書が付属」「祖父の形見」)を捕まえられない
+CLAIM_GROUPS = {
+    "傷・汚れ": ("傷", "キズ", "きず", "汚れ", "よごれ", "シミ", "使用感", "ダメージ", "サビ", "錆", "劣化", "破れ", "ほつれ",
+               "毛玉", "色あせ", "日焼け", "へこみ", "凹み", "折れ", "欠け", "割れ"),
+    "きれいさ": ("美品", "新品", "未使用", "未開封", "新同", "きれい", "綺麗", "キレイ", "良好", "状態がよ", "状態が良", "ピカピカ"),
+    "付属品・保証": ("箱", "説明書", "取説", "付属", "保証", "純正", "正規品", "充電器", "ケーブル", "本体のみ", "替え", "ケース"),
+    "来歴": ("形見", "祖父", "祖母", "父", "母", "兄", "姉", "弟", "妹", "家族", "親戚", "一点物", "一点もの"),
+    "扱い方": ("大切", "大事", "丁寧", "愛用", "保管"),
+    "動作": ("動作", "完動", "正常", "問題な", "不具合", "故障", "作動", "動きます", "動く", "支障"),
+    "期間・回数": ("年以上", "長年", "十年", "数年", "何年", "年前", "年間", "数回", "一度", "1度", "1回", "一回", "ほとんど使"),
+}
+# 期間・回数は言い方が多いので、答えに「年」「回」「度」「使」のどれかがあれば通す
+_CLAIM_EVIDENCE = {"期間・回数": ("年", "回", "度", "使")}
+# 気になる点を打ち消す・やわらげる言い方。weak を根拠にした文にあり、weak の答えに無ければ捨てる
+_SOFTENING = ("気にならな", "気になりませ", "ほとんど気", "問題な", "支障", "大丈夫", "心配な", "差し支え", "わずか", "ごくわずか")
 _DIGITS = re.compile(r"\d+")
 _LATIN = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
-_KATAKANA = re.compile(r"[ァ-ヴー]{3,}")
+_KATAKANA = re.compile(r"[ァ-ヴー]{2,}")  # 2 字(キズ・サビ・プロ)から見る
 
 
 def _nfkc(text: str) -> str:
@@ -78,7 +111,7 @@ def mask(text: str) -> tuple[str, bool, bool]:
     返り値は (伏せた文, 金額があったか, 連絡先があったか)。NFKC で正規化してから探す。"""
     t = _nfkc(text).strip()
     t, n_contact = _CONTACT.subn(CONTACT_MASK, t)
-    t, n_money = _MONEY.subn(MONEY_MASK, t)
+    t, n_money = _MONEY.subn(lambda m: (m.group("pre") or "") + MONEY_MASK, t)
     return t, n_money > 0, n_contact > 0
 
 
@@ -127,9 +160,22 @@ def _has_money(text: str) -> bool:
     return bool(_MONEY.search(t)) or any(w in t for w in _MONEY_WORDS)
 
 
+_CONTACT_WORDS = re.compile(r"(?<![a-z])(?:line|instagram|twitter|tiktok)(?![a-z])|インスタ|ツイッター|ライン交換|@", re.IGNORECASE)
+
+
 def _has_contact(text: str) -> bool:
     t = _nfkc(text)
-    return bool(_CONTACT.search(t)) or CONTACT_MASK in t
+    return bool(_CONTACT.search(t)) or CONTACT_MASK in t or bool(_CONTACT_WORDS.search(t))
+
+
+def _unfounded_claim(sentence: str, source: str) -> str | None:
+    """文にある断定(状態・付属品・来歴・保証・動作など)のうち、同じ組の語が根拠の答えに無いものの組の名前。無ければ None。"""
+    for group, words in CLAIM_GROUPS.items():
+        if any(w in sentence for w in words):
+            evidence = words + _CLAIM_EVIDENCE.get(group, ())
+            if not any(w in source for w in evidence):
+                return group
+    return None
 
 
 def _reason_to_drop(text, ids, answers: dict[str, str], extra_words: str, kept_texts: set[str]) -> str | None:
@@ -153,6 +199,10 @@ def _reason_to_drop(text, ids, answers: dict[str, str], extra_words: str, kept_t
         return "7:katakana"
     if any(w in t and w not in source for w in _HYPE_WORDS):
         return "8:hype"
+    if _unfounded_claim(t, source):
+        return "10:claim"
+    if "weak" in ids and any(w in t and w not in _nfkc(answers["weak"]) for w in _SOFTENING):
+        return "11:softening"
     if t in kept_texts:
         return "9:duplicate"
     return None
@@ -175,9 +225,31 @@ def guard(raw_sentences: list, answers: dict[str, str], title: str, brand: str |
     return kept, dropped
 
 
+_NOT_CONTENT = re.compile(r"[\s、。,.!?!?・「」『』()()ー〜~:;]+")
+
+
+def _bigrams(text: str) -> set[str]:
+    t = _NOT_CONTENT.sub("", _nfkc(text))
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+WEAK_COVERAGE = 0.5  # weak の答えの 2 文字の組のうち、紹介文に入っていなければならない割合
+
+
+def weak_covered(kept: list[dict], weak_answer: str) -> bool:
+    """weak の答えの中身が紹介文に入っているか。from の札ではなく、文の中身で見る
+    (weak の答えの 2 文字の組の半分以上が、残った文のどこかにあるか)。"""
+    want = _bigrams(weak_answer)
+    if not want:
+        return True
+    have = set().union(*(_bigrams(s["text"]) for s in kept)) if kept else set()
+    return len(want & have) / len(want) >= WEAK_COVERAGE
+
+
 def ensure_weak(kept: list[dict], answers: dict[str, str]) -> list[dict]:
-    """weak に答えがあるのに、それを根拠にした文が残っていなければ、出品者の言葉のまま最後に足す。"""
-    if "weak" in answers and not any("weak" in s["from"] for s in kept):
+    """weak に答えがあるのに、その中身が残った文に入っていなければ、出品者の言葉のまま最後に足す。
+    Gemini が from に weak と付けただけで弱点に触れない文や、言い換えで弱点が薄まった文でも補いが出る。"""
+    if "weak" in answers and not weak_covered(kept, answers["weak"]):
         return [*kept, {"text": WEAK_PREFIX + answers["weak"], "from": ["weak"]}]
     return kept
 
