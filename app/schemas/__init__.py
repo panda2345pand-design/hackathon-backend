@@ -2,7 +2,7 @@
 import json
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.entities import ON_SALE, Item, Negotiation, Notification, Offer, Order, User
 
@@ -30,6 +30,14 @@ class MinPriceIn(BaseModel):
 
 class AutoNegotiateIn(BaseModel):
     max_price: int = Field(ge=1, le=9_999_999)
+    # 買い手 AI のキャラ(口調だけ。金額は変わらない)。standard / osaka / butler / direct。省略・知らない値は standard
+    persona: str = Field(default="standard")
+
+    @field_validator("persona", mode="before")
+    @classmethod
+    def _known_persona(cls, v):
+        from app.services.ai import normalize_persona  # schemas から services を読むのはここだけ(キャラの一覧を 1 か所に置くため)
+        return normalize_persona(v)
 
 
 class NegotiationPreviewIn(BaseModel):
@@ -169,6 +177,8 @@ class NegotiationOut(BaseModel):
     ai_inputs: NegotiationAiInputs  # 項目の名前だけ。買い手にも出品者にも同じ内容
     created_at: datetime
     buyer: UserRef
+    # 買い手 AI のキャラ。POST /auto-negotiate の返り値だけに入れた値が入る。DB には保存しないので、一覧(GET)ではいつも standard
+    persona: str = "standard"
 
 
 class NegotiationPreviewOut(BaseModel):
@@ -227,13 +237,13 @@ def to_offer(o: Offer) -> OfferOut:
                     amount=o.amount, message=o.message, ai_comment=o.ai_comment, status=o.status, created_at=o.created_at)
 
 
-def to_negotiation(n: Negotiation, show_max_price: bool, rule: str, ai_inputs: dict) -> NegotiationOut:
+def to_negotiation(n: Negotiation, show_max_price: bool, rule: str, ai_inputs: dict, persona: str = "standard") -> NegotiationOut:
     """show_max_price は、読んでいるのが買い手本人のときだけ True にする(出品者には上限を見せない)。
     ai_inputs は、Gemini に渡す項目・渡さない項目の名前(金額は入っていない。だれが読んでも同じ)。"""
     return NegotiationOut(id=n.id, item_id=n.item_id, outcome=n.outcome, agreed_price=n.agreed_price, list_price=n.list_price,
                           max_price=n.max_price if show_max_price else None, rounds=json.loads(n.rounds),
                           offer_id=n.offer_id, source=n.source, rule=rule, ai_inputs=ai_inputs, created_at=n.created_at,
-                          buyer=UserRef(id=n.buyer.id, name=n.buyer.name))
+                          buyer=UserRef(id=n.buyer.id, name=n.buyer.name), persona=persona)
 
 
 def to_notification(n: Notification) -> NotificationOut:

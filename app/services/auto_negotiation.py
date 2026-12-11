@@ -47,8 +47,10 @@ def _item_open_for(db: Session, buyer: User, item_id: str) -> Item:
     return item
 
 
-def run(db: Session, buyer: User, item_id: str, max_price: int) -> Negotiation:
-    """AI 同士の価格交渉を 1 回行い、記録を返す。合意したら、承諾済みの交渉(offers)を作る → 既存の購入がその金額で通る。"""
+def run(db: Session, buyer: User, item_id: str, max_price: int, persona: str = ai.STANDARD) -> Negotiation:
+    """AI 同士の価格交渉を 1 回行い、記録を返す。合意したら、承諾済みの交渉(offers)を作る → 既存の購入がその金額で通る。
+    persona(買い手 AI のキャラ)は、せりふの口調にだけ使う。規則(negotiation_rule.negotiate)には渡さないので、
+    どのキャラを選んでも、提示額・合意額・成立するかは同じ(tests/test_auto_negotiation.py で確かめている)。"""
     item = _item_open_for(db, buyer, item_id)
     title, list_price = item.title, item.price
     # 歩み寄る幅を決める乱数の種は、サーバーだけが作る予測できない値にする(negotiation_rule.new_seed)。どこにも保存せず、返さない。
@@ -59,7 +61,12 @@ def run(db: Session, buyer: User, item_id: str, max_price: int) -> Negotiation:
     # ここまでは読み取りだけ。Gemini の返事を待つ数秒のあいだ DB のトランザクションを開けたままにしないよう、いったん閉じる。
     # 開けたままだと、待っている間に商品が売れても気づけない(MySQL は、トランザクションを始めた時点の内容を見せ続ける)
     db.rollback()
-    messages, source = ai.negotiation_messages(title, result["rounds"], result["outcome"], result["agreed_price"])
+    persona = ai.normalize_persona(persona)
+    if persona == ai.STANDARD:  # キャラを足す前と同じ入口(プロンプトも定型文も今までどおり)
+        messages, source = ai.negotiation_messages(title, result["rounds"], result["outcome"], result["agreed_price"])
+    else:
+        messages, source = ai.persona_negotiation_messages(title, result["rounds"], result["outcome"], result["agreed_price"],
+                                                           persona)
 
     item = _item_open_for(db, buyer, item_id)  # 待っている間に売れた・ほかの画面で合意した、を確かめ直す
     rounds = [{**r, **m} for r, m in zip(result["rounds"], messages)]

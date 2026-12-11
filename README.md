@@ -53,7 +53,7 @@ UTTC 10期 ハッカソン(AIコース)の課題「次世代フリマアプリ�
 - **交渉の規則**:`app/services/negotiation_rule.py` の `negotiate()`。DB も Gemini も使わない関数で、本番の交渉・試し台・シミュレーションが同じものを呼ぶ。数字は [docs/negotiation_report.md](docs/negotiation_report.md)
 - **WebSocket**:お知らせをその場で届ける。DB に commit できた後にだけ送る。トークンは URL に入れず、つないでから最初のメッセージで送る。切れているあいだは 30 秒ごとの読み込みで動く([設計で決めたこと](#設計で決めたこと)の 9)
 - **機械学習**:価格の目安(Ridge 回帰)と、AI ジャンル・似ている商品(KMeans)。数字と限界は [ml/REPORT.md](ml/REPORT.md)
-- **テスト**:backend は pytest 201 件、frontend は Vitest 188 件。GitHub Actions が main への push とプルリクエストごとに実行する(上のバッジ)
+- **テスト**:backend は pytest 217 件、frontend は Vitest 188 件。GitHub Actions が main への push とプルリクエストごとに実行する(上のバッジ)
 - **設計の正本**:API の仕様は [docs/api.md](docs/api.md)。なぜその形にしたかは [設計で決めたこと](#設計で決めたこと)、できていないことは [正直な限界](#正直な限界)
 
 ## 目次
@@ -207,7 +207,8 @@ tests/             pytest
 | 一覧・検索・詳細 | `GET /items`, `GET /items/{id}` | `repositories/items.py` |
 | 購入(同時購入は1人だけ成功) | `POST /items/{id}/purchase` | `services/items.py` |
 | 価格交渉 | `POST /items/{id}/offers`, `POST /offers/{id}/accept` | `services/offers.py` |
-| AI 同士の価格交渉(金額は規則、せりふは Gemini) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
+| AI 同士の価格交渉(金額は規則、せりふは Gemini。買い手 AI のキャラ 4 種は口調だけで、金額は変わらない) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
+| AI 専属店員(ログインなし。実演販売のひとこと・質問への即答。出品者の最低価格は渡さない) | `POST /items/{id}/ai-clerk` | `services/ai_clerk.py` |
 | 規則の試し台(ログインなし。自分で入れた 3 つの数字で、本番と同じ規則を試す。DB・Gemini は使わない) | `POST /ai/negotiation-preview` | `services/negotiation_preview.py` |
 | AI 同士の価格交渉の成績表(規則を 1 万回ずつ回して測った数字) | `GET /ai/info` の `negotiation` | `scripts/simulate_negotiation.py`, `services/negotiation_report.py`, [docs/negotiation_report.md](docs/negotiation_report.md) |
 | 写真(アップロード・配信・写真から出品の下書き) | `POST /images`, `GET /images/{id}`, `POST /ai/describe-image` | `services/images.py`, `services/ai.py` |
@@ -364,7 +365,7 @@ tests/             pytest
 - 数字の出どころは `models_ml/price_metrics.json`・`models_ml/cluster_info.json`。学習し直しは `python -m ml.train_price` / `python -m ml.train_cluster`(要 `pip install -r ml/requirements-train.txt` と `data/` のデータ)。
 
 ## テストと CI
-- `pytest` で 201 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、Gemini に渡す項目の一覧がプロンプトの材料と一致し、限度額がプロンプトにも一覧にも入らないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、AI 交渉のせりふを 10 秒であきらめること、ウォームアップ)。
+- `pytest` で 217 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、Gemini に渡す項目の一覧がプロンプトの材料と一致し、限度額がプロンプトにも一覧にも入らないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、AI 交渉のせりふを 10 秒であきらめること、買い手 AI のキャラで金額が 1 円も変わらないこと、AI 専属店員に最低価格が渡らないこと、ウォームアップ)。
 - テストは SQLite と `AUTH_MODE=dev` で、Gemini のキーが無い状態で動く(`tests/conftest.py`)。
 - GitHub Actions(`.github/workflows/ci.yml`)が、main への push とプルリクエストごとに `pytest` を実行する。結果はこのページの先頭のバッジ。
 
