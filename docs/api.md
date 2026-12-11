@@ -58,6 +58,12 @@
 | GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}, negotiation: {rule, simulation}}`(`negotiation` は下の「AI 同士の交渉の成績表」) |
 | GET | /me/notifications | ✔ | query: limit(既定 20、1〜100) | `{unread_count, notifications:[Notification]}` 新しい順 |
 | POST | /me/notifications/read-all | ✔ | | `{unread_count: 0}` |
+| POST | /auctions | ✔ | `{item_id?, title, description?, image_url?, start_price, reserve_price, duration_seconds?, mode?, seed_demo_bots?}` | 201 部屋(下の「AI ライブ競り」) |
+| GET | /auctions/active | — | | `{auctions:[…]}` 開催中と直近の部屋、最大 10 件 |
+| GET | /auctions/{join_code} | 任意 | | 部屋の状態・参加者・結果(締切を過ぎていればここで締める) |
+| POST | /auctions/{join_code}/bids | guest は —、member は ✔ | `{nickname, cap, persona?, note?, guest_token?}` | `{bid_id, guest_token, nickname, persona, cap, updated}` |
+| GET | /auctions/{join_code}/me | `X-Auction-Token` か ✔ | | 自分の入札の結果 |
+| POST | /auctions/{join_code}/close-now | ✔(作った本人のみ) | | `GET /auctions/{join_code}` と同じ形 |
 | WebSocket | /ws | ✔(最初のメッセージ) | `{type:"auth", token}` | お知らせができた合図(下の「WebSocket」) |
 
 ## クラスタの名前(2026-11-15 追加。既存の項目は変えていない)
