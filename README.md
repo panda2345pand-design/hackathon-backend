@@ -53,7 +53,7 @@ UTTC 10期 ハッカソン(AIコース)の課題「次世代フリマアプリ�
 - **交渉の規則**:`app/services/negotiation_rule.py` の `negotiate()`。DB も Gemini も使わない関数で、本番の交渉・試し台・シミュレーションが同じものを呼ぶ。数字は [docs/negotiation_report.md](docs/negotiation_report.md)
 - **WebSocket**:お知らせをその場で届ける。DB に commit できた後にだけ送る。トークンは URL に入れず、つないでから最初のメッセージで送る。切れているあいだは 30 秒ごとの読み込みで動く([設計で決めたこと](#設計で決めたこと)の 9)
 - **機械学習**:価格の目安(Ridge 回帰)と、AI ジャンル・似ている商品(KMeans)。数字と限界は [ml/REPORT.md](ml/REPORT.md)
-- **テスト**:backend は pytest 525 件、frontend は Vitest 295 件。GitHub Actions が main への push とプルリクエストごとに実行する(上のバッジ)
+- **テスト**:backend は pytest 525 件、frontend は Vitest 297 件。GitHub Actions が main への push とプルリクエストごとに実行する(上のバッジ)
 - **設計の正本**:API の仕様は [docs/api.md](docs/api.md)。なぜその形にしたかは [設計で決めたこと](#設計で決めたこと)、できていないことは [正直な限界](#正直な限界)
 
 ## 目次
