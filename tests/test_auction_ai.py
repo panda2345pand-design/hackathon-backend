@@ -26,7 +26,7 @@ def test_gemini_lines_are_used_when_valid(monkeypatch):
         idx = _speaking(_result())
         return {"lines": [{"i": i, "line": f"せりふ{n}"} for n, i in enumerate(idx)], "commentary": ["6,200円で決着!", "おめでとう!"]}
     r, (events, commentary, source) = _lines(monkeypatch, answer)
-    assert source == "gemini" and commentary == ["6,200円で決着!", "おめでとう!"]
+    assert source == "gemini" and commentary == ["¥6,200で決着!", "おめでとう!"]  # 金額は検査の後で ¥ の形にそろえる
     assert [events[i]["line"] for i in _speaking(r)] == ["せりふ0", "せりふ1", "せりふ2"]
     assert next(e for e in events if e["kind"] == "final_duel")["line"] == auction_ai.FINAL_DUEL_LINE
     assert "8700" not in prompts[0] and "8,700" not in prompts[0] and "3700" not in prompts[0]  # 勝者の上限・最低落札価格は渡さない
@@ -56,7 +56,7 @@ def test_sales_pitch(monkeypatch):
     assert auction_ai.generate_sales_pitch("カメラ", "説明", 3000, 5200)[1] == "gemini"
     monkeypatch.setattr(auction_ai, "_ask_json", lambda p, give_up=None: {"pitch": "最低落札価格は3,700円です!参加しよう!"})
     pitch, source = auction_ai.generate_sales_pitch("カメラ", "説明", 3000, 5200)
-    assert source == "fallback" and "3,000円" in pitch and "5,200円" in pitch
+    assert source == "fallback" and "¥3,000" in pitch and "¥5,200" in pitch
 
 
 def test_persona_fallback():
@@ -104,3 +104,31 @@ def test_sales_pitch_waits_5_seconds_and_rejects_unsupported_claims(monkeypatch)
     assert seen["give_up"] == auction_ai.PITCH_GIVE_UP_SECONDS == 5.0 and source == "fallback"
     monkeypatch.setattr(auction_ai, "_ask_json", lambda p, give_up=None: {"pitch": "1970年代の一眼レフ、3,000円から!上限を入れて参加しよう!"})
     assert auction_ai.generate_sales_pitch("カメラ", "1970年代の一眼レフ。", 3000, None)[1] == "gemini"
+
+
+# ---------- 金額の書き方をそろえる(2026-12-12 の本物の Gemini で、セールストークが「３３００円」、競りが「5,800円」だった) ----------
+def test_sales_pitch_amounts_are_written_like_the_rest_of_the_screen(monkeypatch):
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda p, give_up=None: {
+        "pitch": "さあ注目！ケース付きで使用３か月！なんと開始価格３３００円からスタートです！上限を入れて参加しよう！"})
+    pitch, source = auction_ai.generate_sales_pitch("イヤホン", "ケースあり。使用 3 か月。", 3300, None)
+    assert source == "gemini"
+    assert pitch == "さあ注目！ケース付きで使用3か月！なんと開始価格¥3,300からスタートです！上限を入れて参加しよう！"
+
+
+def test_full_width_amount_not_in_the_material_is_still_rejected(monkeypatch):
+    """整えるのは検査の後。全角で書かれた渡していない金額は、今までどおり定型文になる。"""
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda p, give_up=None: {"pitch": "相場は９，９００円！３３００円から！上限を入れて参加しよう!"})
+    pitch, source = auction_ai.generate_sales_pitch("イヤホン", "説明", 3300, None)
+    assert source == "fallback" and "9,900" not in pitch and "¥3,300" in pitch
+
+
+def test_auction_lines_and_commentary_use_yen_sign(monkeypatch):
+    r = _result()
+    idx = _speaking(r)
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda prompt, give_up=None: {
+        "lines": [{"i": i, "line": f"６２００円で{n}!"} for n, i in enumerate(idx)],
+        "commentary": ["白熱の競り!", "みさき様が6,200円で競り勝ちました!"]})
+    events, commentary, source = auction_ai.generate_auction_lines(
+        "カメラ", r["events"], r["outcome"], r["final_price"], r["winner_nickname"], r["winner_persona"])
+    assert source == "gemini" and commentary == ["白熱の競り!", "みさき様が¥6,200で競り勝ちました!"]
+    assert [events[i]["line"] for i in idx] == [f"¥6,200で{n}!" for n in range(len(idx))]

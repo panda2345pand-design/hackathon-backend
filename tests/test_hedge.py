@@ -75,7 +75,7 @@ def test_default_give_up_is_unchanged(monkeypatch):
 
 
 def test_only_the_negotiation_lines_use_the_short_give_up(monkeypatch):
-    """短い打ち切りを渡すのは AI 同士の交渉のせりふだけ。ほかの機能は give_up を渡さない(= 今までどおり)。"""
+    """短い打ち切りを渡すのは AI 同士の交渉のせりふと出品の審査(check、8 秒)だけ。ほかの機能は give_up を渡さない(= 今までどおり)。"""
     seen = []
     monkeypatch.setattr(ai, "_gemini", lambda: object())
     monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kwargs: seen.append(kwargs) or None)
@@ -84,7 +84,7 @@ def test_only_the_negotiation_lines_use_the_short_give_up(monkeypatch):
     ai.negotiate("本", 5000, None, 4000)
     ai.title_for_ml("まだ英訳していない本")
     ai.describe_image(b"x", "image/png", ["Books"], ["Good"])
-    assert seen == [{}] * 5
+    assert seen == [{}, {"give_up": ai.CHECK_GIVE_UP_SECONDS}, {}, {}, {}]
     rounds = [{"round": 1, "buyer_offer": 3900, "seller_ask": 4800}, {"round": 2, "buyer_offer": 4300, "seller_ask": 4300}]
     assert ai.negotiation_messages("本", rounds, "agreed", 4300)[1] == "fallback"
     assert seen[5:] == [{"give_up": 10.0}]

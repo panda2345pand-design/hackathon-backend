@@ -334,6 +334,15 @@ def valid_answer(data: dict | None, view: PublicItem, m: dict | None, mode: str)
 
 def respond(view: PublicItem, m: dict | None, mode: str, question: str = "") -> dict:
     """AI 専属店員の返事 {reply, highlights, disclaimer, source}。view は公開の情報だけ(最低価格は受け取らない)。"""
+    return _formatted(_respond(view, m, mode, question))
+
+
+def _formatted(answer: dict) -> dict:
+    """返事と要点の金額の書き方を ¥5,800 の形にそろえる(検査の後。言っている中身は変えない)。"""
+    return {**answer, "reply": ai.format_yen(answer["reply"]), "highlights": [ai.format_yen(h) for h in answer["highlights"]]}
+
+
+def _respond(view: PublicItem, m: dict | None, mode: str, question: str) -> dict:
     question = (question or "").strip()[:QUESTION_MAX_CHARS]
     if mode == QA:
         if is_inappropriate(question):

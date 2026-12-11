@@ -48,7 +48,7 @@
 | GET | /me/offers | ✔ | | `{offers:[Offer]}`(自分が出した提案) |
 | POST | /ai/describe | ✔ | `{title, category, condition, brand?, keywords?}` | `{description, source}`(source = `gemini` | `fallback`) |
 | POST | /ai/price | ✔ | `{title, category, brand?, condition}` | PriceEstimate |
-| POST | /ai/check | ✔ | `{title, description, category}` | `{ok, reason, source}` |
+| POST | /ai/check | ✔ | `{title, description, category}` | `{ok, reason, source}`(Gemini は 8 秒であきらめ、キーワードの規則だけで `source: fallback`。`POST /items` の審査も同じ) |
 | POST | /ai/negotiate | ✔ | `{item_id, amount}` | `{acceptance: "high"|"mid"|"low", reply, seller_tip, predicted_price, source}` |
 | POST | /images | ✔ | multipart/form-data、フィールド名 `file` | 201 `{id, url, content_type}`(下の「写真」) |
 | GET | /images/{id} | — | | 画像のバイト列。無ければ 404 code=image_not_found |
@@ -498,6 +498,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
   `closing` のまま 20 秒たったら(締めていたリクエストが落ちた)、次の GET が定型文で締め直す。
 - `result.events[].kind`:`drop`(降りた。上限の低い順)/`final_duel`(残り 2 人になった)/`sold`(落札)/`no_sale`(不成立。最後の 1 件)。
   `at_ms` は演出の時刻(開始価格から落札額まで 14〜18 秒)。`line` はキャラの口調のせりふ(Gemini。だめなら定型文)
+- `sales_pitch`・`result.commentary`・`result.events[].line` の金額は `¥5,800` の形、数字は半角にそろえて返す(検査の後で整える。`ai.format_yen`)。AI 専属店員の `reply`・`highlights` も同じ
 - `result.commentary` は実況 2 行。`result.source` は `gemini | fallback`(せりふの出どころ。金額は関係ない)。
   定型文の 2 行目は事実どおり:2 番目の上限で決まったときだけ「2番目に高い上限で決まりました」、入札が 1 人・2 番目が最低落札価格に届かないときは「最低落札価格で落札」、不成立は「また挑戦してください!」。
   Gemini のせりふ・実況は、「上限」「最低落札」「サクラ」などの言葉、悪口、知らない金額(「1万円」「5千円」の書き方も含む)があれば全部を定型文にする

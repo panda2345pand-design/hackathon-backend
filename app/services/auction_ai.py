@@ -10,7 +10,7 @@ import json
 import re
 import unicodedata
 
-from app.services.ai import _ask_json, check_rules
+from app.services.ai import _ask_json, check_rules, format_yen
 from app.services.ai_clerk import numbers_in
 
 # Gemini を待つ秒数。はじめは 6 秒にしていたが、本物の Gemini(2026-12-12、ローカル)ではセールストークも締めのせりふも
@@ -84,8 +84,8 @@ def generate_sales_pitch(title: str, description: str, start_price: int, ai_mark
     pitch = (data or {}).get("pitch")
     if isinstance(pitch, str) and 10 <= len(pitch.strip()) <= PITCH_CHARS_LIMIT and _amounts_ok(pitch, allowed) \
             and not check_rules(pitch) and not unsupported_claims(pitch, f"{title}\n{description}"):
-        return pitch.strip(), "gemini"
-    return _fallback_pitch(title, start_price, ai_market_price), "fallback"
+        return format_yen(pitch.strip()), "gemini"  # 検査の後で書き方だけそろえる
+    return format_yen(_fallback_pitch(title, start_price, ai_market_price)), "fallback"
 
 
 def unsupported_claims(text: str, source: str) -> list[str]:
@@ -180,7 +180,7 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
                                                            second_highest_cap, total_bidders)
     speaking = [{**e, "_i": i} for i, e in enumerate(events) if e["kind"] in ("drop", "sold")]
     if not speaking:
-        return fallback_events, fallback_commentary, "fallback"
+        return _formatted(fallback_events, fallback_commentary, "fallback")
     allowed = {e["price"] for e in events} | ({final_price} if final_price else set()) | {events[0]["price"]}
     data = _ask_json(
         "あなたはフリマアプリの「AI ライブ競り」の実況アナウンサー兼、各参加者の AI 代理人の声優です。\n"
@@ -196,10 +196,16 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
         '出力は JSON: {"lines": [{"i": 0, "line": "..."}], "commentary": ["...", "..."]}', give_up=GIVE_UP_SECONDS)
     got = _valid(data, speaking, allowed)
     if got is None:
-        return fallback_events, fallback_commentary, "fallback"
+        return _formatted(fallback_events, fallback_commentary, "fallback")
     lines, commentary = got
     merged = [{**e, "line": lines.get(i, fe["line"])} for i, (e, fe) in enumerate(zip(events, fallback_events))]
-    return merged, commentary, "gemini"
+    return _formatted(merged, commentary, "gemini")
+
+
+def _formatted(events: list[dict], commentary: list[str], source: str) -> tuple[list[dict], list[str], str]:
+    """せりふと実況の金額の書き方を ¥5,800 の形にそろえる(検査の後。画面と保存の前)。"""
+    return ([{**e, "line": format_yen(e["line"])} if isinstance(e.get("line"), str) else e for e in events],
+            [format_yen(c) for c in commentary], source)
 
 
 def _has_ng(text: str) -> bool:

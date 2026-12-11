@@ -341,3 +341,14 @@ def test_more_price_talk_goes_to_the_fixed_reply(q):
 def test_ordinary_questions_are_not_price_talk():
     for q in ("この価格はお得ですか", "サイズ感はどうですか", "5000円は相場より安い?"):
         assert not ai_clerk.is_price_talk(q), q
+
+
+# ---------- 金額の書き方をそろえる(検査の後で ¥5,000 の形に) ----------
+def test_clerk_reply_amounts_use_yen_sign(client, users, monkeypatch):
+    item = _item_with_floor(client, users)
+    monkeypatch.setattr(ai, "_ask_json", lambda prompt, **kw: {
+        "reply": "出品価格は５０００円です。数回履いただけとのことです。", "highlights": ["出品価格 5,000円", "数回履いただけ"]})
+    body = _ask(client, item["id"], "いくらですか？状態は？").json()
+    assert body["source"] == "gemini"
+    assert body["reply"] == "出品価格は¥5,000です。数回履いただけとのことです。"
+    assert body["highlights"] == ["出品価格 ¥5,000", "数回履いただけ"]

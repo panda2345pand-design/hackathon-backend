@@ -75,6 +75,10 @@ HEDGE_AFTER_SECONDS, GIVE_UP_SECONDS = 3.0, 25.0
 # AI 同士の交渉のせりふだけは、最初の1本を出したときから数えて 10 秒であきらめ、定型のせりふにする(買い手が画面の前で待っている。金額と結果は規則で決まっている)。
 # なぜ 10 秒か:本番のログ(2026-12-07〜09 の 34 回)で 1 回の中央値は 3.2 秒。AI 交渉 5 回のうち 4 回は 2.8〜6.5 秒で返り、残りの 1 回は 28 秒待っても返らなかった
 NEGOTIATION_GIVE_UP_SECONDS = 10.0
+# 出品の審査(check)は 8 秒であきらめ、キーワードの規則だけの審査で進む(source は "fallback")。
+# なぜ:出品者は「出品する」を押して待っている。2026-12-12 の本物の Gemini での確認で、審査が 28 秒返らず、出品ボタンが 30 秒回った。
+# 禁止物のキーワードの規則は Gemini より前に必ず通るので、あきらめても規則の審査は残る
+CHECK_GIVE_UP_SECONDS = 8.0
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gemini")
 
 
@@ -182,6 +186,25 @@ def describe(title: str, category: str, condition: str, brand: str | None, keywo
     return {"description": "".join(parts), "source": "fallback"}
 
 
+# ---------- 金額の書き方をそろえる(画面に返す前に) ----------
+_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９￥", "0123456789¥")
+# ¥ か「円」の付いた数字(「3300円」「3,300円」「¥3300」「¥ 3,300」)。どちらも付いていない数字(「2時間」「1か所」)は触らない
+_YEN_AMOUNT = re.compile(r"(?<![0-9,.])(¥\s?)?(\d{1,3}(?:,\d{3})+|\d+)(?![0-9])(\s?円)?")
+
+
+def format_yen(text: str) -> str:
+    """AI の文の数字と金額の書き方を画面にそろえる:全角の数字を半角に、金額を ¥5,800 の形に。言っている中身は変えない。
+    なぜ:セールストークは「３３００円」、競りは「5,800円」、交渉は「¥5,800」と、同じ画面の流れで書き方がばらついていた(2026-12-12 の本物の Gemini)。
+    検査(渡していない金額・言ってはいけない言い方)は、この前の文で済ませておく(整えても判定は変わらない)。"""
+    text = re.sub(r"(?<=[0-9０-９])，(?=[0-9０-９]{3})", ",", text.translate(_FULLWIDTH_DIGITS))
+
+    def yen(m: re.Match) -> str:
+        if not (m.group(1) or m.group(3)):
+            return m.group(0)
+        return f"¥{int(m.group(2).replace(',', '')):,}"
+    return _YEN_AMOUNT.sub(yen, text)
+
+
 # ---------- 2. 出品禁止物のチェック ----------
 def check_rules(text: str) -> str | None:
     low = text.lower()
@@ -201,7 +224,7 @@ def check(title: str, description: str, category: str) -> dict:
         "たばこ・酒類、現金・金券、個人情報、生き物、アダルト、盗品が疑われるもの、法律に違反するもの)に当たるかを判定してください。"
         "ふつうの日用品・衣類・本・家電・おもちゃは問題ありません。迷う場合は ok=true とし、理由に注意点を書いてください。\n"
         f"商品名: {title}\n説明: {description}\nカテゴリ: {category}\n"
-        '出力は JSON: {"ok": true または false, "reason": "日本語で1文"}')
+        '出力は JSON: {"ok": true または false, "reason": "日本語で1文"}', give_up=CHECK_GIVE_UP_SECONDS)
     if data and isinstance(data.get("ok"), bool):
         return {"ok": data["ok"], "reason": str(data.get("reason") or ""), "source": "gemini"}
     return {"ok": True, "reason": "キーワードの規則では問題は見つかりませんでした(AI の確認は未接続)", "source": "fallback"}
