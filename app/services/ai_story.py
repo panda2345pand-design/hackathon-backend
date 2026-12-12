@@ -12,6 +12,7 @@
   Gemini に渡す前に「(金額)」「(連絡先)」に置き換える(mask)。値段は「AI に交渉を任せる」の公開規則で決まる。
 - 気になる点(weak)に答えがあれば、物語に必ず入れる(ensure_weak)。from の札ではなく文の中身で見て、入っていなければ原文を足す。
   弱点を打ち消す・やわらげる文は捨てる。良いことだけの紹介文にしない。
+- 紹介文と深掘りの質問は 1 回の問い合わせでまとめて作る(続けて 2 回は呼ばない)。返らなければ 3・5.5・8 秒に同じ問い合わせを重ねて出す。
 - Gemini が使えない・12 秒で返らない・形が違う・検査で文が全部落ちたときは、答えを「label:答え」で並べるだけ(source="fallback")。
   AI が書いたようには見せない。
 - 深掘りの質問(follow_ups、1〜2 個):Gemini が答えの中の具体的な言葉を拾って、品の種類(参考書・服・家電など)に合わせて作る。
@@ -23,6 +24,7 @@ import logging
 import re
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 
 from app.ml.predictor import category_label_ja, condition_label_ja
 from app.services import ai
@@ -32,6 +34,16 @@ log = logging.getLogger(__name__)
 # 本物の Gemini の 1 回は 2.7〜9.6 秒だった(AI 交渉 8 本。research/2026-12-11-final/real_gemini_outputs.md)。
 # 6 秒では競りの 2 回とも打ち切られた。出品者は答えを書き終えて待っているので、12 秒を過ぎたら答えを並べるだけにする
 STORY_GIVE_UP_SECONDS = 12.0
+# 同じ問い合わせを重ねて出す時刻。本物の Gemini で、同じ問い合わせの 3 回に 1 回ほどが 14 秒かかり(ほかは 2〜5 秒)、
+# 3 秒の 2 本目だけでは 2 本とも遅い回に 12 秒で切れて定型の質問になった(8 回中 2 回)。
+# 3 秒の 2 本目に加えて 5.5 秒・8 秒にも出し、どれか 1 本が 12 秒までに返る見込みを上げる
+# (速い回は 2.5 秒前後で返るので、増える呼び出しは遅い回の分だけ。2026-12-12 の実測は research/2026-12-12-story-deep/timing.md)
+STORY_HEDGE_AT = (3.0, 5.5, 8.0)
+# インタビュー専用のスレッドの池。1 回の最大は 初回 + 重ねる 3 本 = 4 本で、あきらめた分も Gemini が返すまでスレッドを持つ。
+# 共有の池(ai._pool、32 本)を使うと、遅い回が重なったときに交渉・店員・競り・査定のスレッドを奪うので分ける。
+# 16 本 = 最悪の形(4 本とも遅い)のインタビューが 4 つ同時でも埋まらない。空きを待つ問い合わせは 12 秒で取り消される
+STORY_MAX_WORKERS = 16
+_story_pool = ThreadPoolExecutor(max_workers=STORY_MAX_WORKERS, thread_name_prefix="gemini-story")
 
 # 決まった質問(frontend の src/api/assist.ts の STORY_QUESTIONS と同じ id・同じ文字列)。extra の質問の文は AI が作る
 QUESTIONS = {
@@ -400,7 +412,8 @@ def build(title: str, category: str | None, condition: str | None, brand: str | 
         return fallback(masked, flags)
     given = {"extra": extra_question, "extra2": extra_question2}
     extra_qs = {i: mask(q)[0] for i, q in given.items() if q and i in masked}
-    data = ai._ask_json(build_prompt(title, category, condition, brand, masked, extra_qs), give_up=STORY_GIVE_UP_SECONDS)
+    data = ai._ask_json(build_prompt(title, category, condition, brand, masked, extra_qs), give_up=STORY_GIVE_UP_SECONDS,
+                        hedge_at=STORY_HEDGE_AT, pool=_story_pool)
     ups = follow_ups(data, masked, title, category)
     raw = data.get("sentences") if isinstance(data, dict) else None
     if not isinstance(raw, list):
