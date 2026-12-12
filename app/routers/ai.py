@@ -40,7 +40,7 @@ def negotiate(body: S.NegotiateIn, _: User = Depends(current_user), db: Session 
 @router.post("/negotiation-preview", response_model=S.NegotiationPreviewOut)
 def preview_negotiation(body: S.NegotiationPreviewIn):
     """規則の試し台。ログインなし。本番と同じ規則の関数で交渉を流すだけで、DB にも Gemini にも触らない。"""
-    return negotiation_preview.run(body.list_price, body.min_price, body.max_price)
+    return negotiation_preview.run(body.list_price, body.min_price, body.max_price, body.pace)
 
 
 @router.post("/describe-image")
@@ -76,7 +76,8 @@ def info():
     from app.config import settings
     ml = {**ml_gateway.model_info(), "attention": dict(ml_gateway.ATTENTION_UNAVAILABLE)}
     # AI 同士の価格交渉:決め方の文と、規則のシミュレーションの成績(直す前 / 直した後)
-    negotiation = {"rule": negotiation_rule.rule_text(), "simulation": negotiation_report.summary()}
+    negotiation = {"rule": negotiation_rule.rule_text(), "simulation": negotiation_report.summary(),
+                   "paces": negotiation_rule.pace_options()}
     return {"gemini": {"connected": ai._gemini() is not None, "model": settings.gemini_model}, "ml": ml,
             "negotiation": negotiation}
 

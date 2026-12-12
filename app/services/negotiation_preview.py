@@ -14,10 +14,10 @@ from app.errors import Unprocessable
 from app.services import ai, negotiation_rule
 
 
-def run(list_price: int, min_price: int, max_price: int) -> dict:
+def run(list_price: int, min_price: int, max_price: int, pace: str = negotiation_rule.BALANCED) -> dict:
     if min_price > list_price:
         raise Unprocessable("最低価格は出品価格以下にしてください", "invalid_min_price")
-    result = negotiation_rule.negotiate(list_price, min_price, max_price, seed=secrets.token_hex(16))
+    result = negotiation_rule.negotiate(list_price, min_price, max_price, seed=secrets.token_hex(16), pace=pace)
     messages = ai.fixed_negotiation_messages(result["rounds"], result["agreed_price"])
     return {
         "outcome": result["outcome"],
@@ -27,4 +27,5 @@ def run(list_price: int, min_price: int, max_price: int) -> dict:
         "source": "fallback",
         "rule": negotiation_rule.rule_text(),
         "ai_inputs": ai.negotiation_inputs(),
+        "pace": negotiation_rule.normalize_pace(pace),
     }

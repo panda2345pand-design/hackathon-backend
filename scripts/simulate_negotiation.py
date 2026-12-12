@@ -80,6 +80,12 @@ PREVIOUS = "final"  # やりとりを直す前の規則(2026-12-07 の夕方の�
 AFTER = "now"       # いまの規則。PREVIOUS を、毎往復かならず歩み寄る形に作り直したもの
 REACH_CANDIDATES = [0.5, 0.55, 0.6, 0.65, 0.75, 1.0]  # 買い手が 3 往復目までに進む範囲(rule.BUYER_REACH)の候補。取り分だけを比べる
 LOWBALL = [0.05, 0.10]  # 「上限を低めに入れる買い手」が、本当の上限から下げる割合
+PACE_KEYS = [rule.QUICK, rule.BALANCED]  # 進め方(買い手が選ぶ)。balanced はいまの規則(AFTER)と同じ結果
+
+
+def pace_variant(pace: str) -> dict:
+    """進め方ごとの規則(いまの規則に、買い手が選んだ進め方を渡す)。"""
+    return {"key": f"pace_{pace}", "rule": "step", "share": list(rule.pace_settle_share(pace)), "pace": pace}
 
 
 # ---------- 直す前の規則 ----------
@@ -117,7 +123,7 @@ def run_variant(variant: dict, price: int, floor: int, max_price: int, seed) -> 
     if variant["rule"] == "old":
         return negotiate_before(price, floor, max_price, seed, tuple(variant["share"]))
     if variant["rule"] == "step":
-        return rule.negotiate(price, floor, max_price, seed)
+        return rule.negotiate(price, floor, max_price, seed, variant.get("pace", rule.BALANCED))
     return old.negotiate(price, floor, max_price, seed, tuple(variant["share"]), hold_offer=variant["rule"] == "hold")
 
 
@@ -159,7 +165,7 @@ def _asks_fit(price: int, floor: int, earlier_asks: list[int], last_lo: float, l
 def floor_fits(variant: dict, price: int, max_price: int, out: dict, floor: int) -> bool:
     """売り手の最低価格が floor だったとき、買い手に見えた結果 out が(どれかの乱数で)起こりうるか。"""
     if variant["rule"] == "step":
-        return likelihood_step(price, max_price, out, floor) > 0
+        return likelihood_step(price, max_price, out, floor, variant.get("pace", rule.BALANCED)) > 0
     if max_price >= price:
         return floor <= price  # 1 往復目に出品価格で合意。最低価格については何も分からない
     lo_last, hi_last = rule.SELLER_LAST_STEP_MIN, rule.SELLER_LAST_STEP_MAX
@@ -276,7 +282,7 @@ def likelihood(variant: dict, price: int, max_price: int, out: dict, floor: int)
     """最低価格が floor のとき、買い手に見えた結果 out(売り手の提示・結果・合意額)が起こる確率。
     買い手自身の提示の出方は最低価格と関係がないので、入れていない(候補どうしの比には効かない)。"""
     if variant["rule"] == "step":
-        return likelihood_step(price, max_price, out, floor)
+        return likelihood_step(price, max_price, out, floor, variant.get("pace", rule.BALANCED))
     if not floor_fits(variant, price, max_price, out, floor):
         return 0.0
     if max_price >= price:
@@ -358,8 +364,8 @@ def _next_ask_at_most(price: int, limit: int, round_index: int, value: int) -> f
     return sum(ask_of(step) <= value for step in range(low, high)) / (high - low)
 
 
-def likelihood_step(price: int, max_price: int, out: dict, floor: int) -> float:
-    """いまの規則で、最低価格が floor のとき、買い手に見えた結果 out(売り手の提示・結果・合意額)が起こる確率。0 なら、ありえない候補。"""
+def likelihood_step(price: int, max_price: int, out: dict, floor: int, pace: str = rule.BALANCED) -> float:
+    """いまの規則(進め方 pace。買い手は自分が選んだ進め方を知っている)で、最低価格が floor のとき、買い手に見えた結果 out(売り手の提示・結果・合意額)が起こる確率。0 なら、ありえない候補。"""
     if max_price >= price:
         return 1.0 if floor <= price else 0.0
     rounds, agreed = out["rounds"], out["agreed_price"]
@@ -376,7 +382,7 @@ def likelihood_step(price: int, max_price: int, out: dict, floor: int) -> float:
         ceiling = min(max_price, previous["seller_ask"])
         lift = min(ceiling, previous["buyer_offer"] + UNIT)  # 買い手の 3 往復目の提示 + 100 円(上の端まで)。合意額はこれ以上
         # 合意額がちょうど lift のとき、位置で決めた金額が lift だったのか、それより安くて引き上げられたのかは、買い手には区別できない
-        factor = _share_probability(floor, ceiling, agreed, list(rule.SETTLE_SHARE), or_below=agreed == lift)
+        factor = _share_probability(floor, ceiling, agreed, list(rule.pace_settle_share(pace)), or_below=agreed == lift)
         if factor == 0:
             return 0.0
     if len(seen) == rule.ROUNDS:  # 不成立:4 往復目の提示が、下限そのもの
@@ -492,7 +498,7 @@ def measure(condition: dict, variant: dict, cases: list[tuple[int, int, int]]) -
     # やりとりの動き(合意も不成立もふくむ、2 往復以上続いた交渉で数える)
     talks = slots = still_slots = buyer_repeats = seller_repeats = buyer_never_moves = lower_after_holding = 0
     no_deal = no_deal_max_shown = no_deal_just_below = 0  # 不成立の記録に、買い手の上限が出たか・最後の提示が上限のすぐ下か
-    shares, discounts, below_max_rates, above_floor_rates, secrecy = [], [], [], [], Secrecy()
+    shares, discounts, below_max_rates, above_floor_rates, rounds_used, secrecy = [], [], [], [], [], Secrecy()
     for i, (price, floor, max_price) in enumerate(cases):
         out = run_variant(variant, price, floor, max_price, _seed(condition, i))
         can_agree = max_price >= floor
@@ -522,6 +528,7 @@ def measure(condition: dict, variant: dict, cases: list[tuple[int, int, int]]) -
         above_max += p > max_price
         above_list += p > price
         last_round += len(rounds) == rule.ROUNDS
+        rounds_used.append(len(rounds))
         buyer_max_known += _buyer_max_known(variant, price, max_price, rounds)
         if len(rounds) > 1:  # 一度出した金額を取り消したことになる合意:前の往復の買い手の提示より安い/売り手の提示より高い
             below_buyer_offer += p < rounds[-2]["buyer_offer"]
@@ -548,7 +555,8 @@ def measure(condition: dict, variant: dict, cases: list[tuple[int, int, int]]) -
         "at_max_rate": round(at_max / len(shares), 3), "at_floor_rate": round(at_floor / len(shares), 3),
         # 分け合える幅が 200 円以上ある組のうち、どちらかが幅を全部取った合意(合意額が上限ちょうどか、最低価格ちょうど)の割合
         "one_sided_rate": round(roomy_one_sided / roomy, 3),
-        "last_round_rate": round(last_round / agreed, 3), "mean_discount": round(statistics.mean(discounts), 3),
+        "last_round_rate": round(last_round / agreed, 3), "rounds_mean": round(statistics.mean(rounds_used), 2),
+        "mean_discount": round(statistics.mean(discounts), 3),
         "below_max_mean": round(statistics.mean(below_max_rates), 3), "above_floor_mean": round(statistics.mean(above_floor_rates), 3),
         "below_buyer_offer": below_buyer_offer, "above_seller_ask": above_seller_ask,
         "buyer_max_known_rate": round(buyer_max_known / agreed, 3),
@@ -689,7 +697,10 @@ def simulate() -> dict:
         results = {v["key"]: measure(condition, v, cases) for v in VARIANTS}
         conditions.append({**condition, "results": results, "probing": measure_probing(condition, cases),
                            "probing_previous": measure_probing(condition, cases, PREVIOUS),
-                           "lowball": measure_lowball(condition, cases), "yen_by_price": measure_yen(condition, cases)})
+                           "lowball": measure_lowball(condition, cases), "yen_by_price": measure_yen(condition, cases),
+                           # 進め方ごと。balanced は results[AFTER] と同じなので測らない。探る買い手(不成立)の数字は、
+                           # 売り手の提示の出方が進め方で変わらないので、probing と同じ(tests/test_negotiation_rule.py で確かめる)
+                           "paces": {p: measure(condition, pace_variant(p), cases) for p in PACE_KEYS if p != rule.BALANCED}})
     selection = select(conditions)
     if selection["chosen"] != CHOSEN:
         raise SystemExit(f"選び方の手順で残る案({selection['chosen']})と、CHOSEN({CHOSEN})が違う。どちらかを直すこと")
@@ -1118,6 +1129,36 @@ def report(sim: dict) -> str:
         f"- 右端の列は、乱数の種を買い手が作れた 2026-12-07 のはじめまでの本番の場合(その日の規則で {probing_range('probing_previous', 'after_1_no_deal_seed_known')})。"
         "乱数の種をサーバーだけが作るようにしたので、いまは「不成立 1 回のあと」の列になる。",
         "- それでも、5 回くり返されると 6〜7 割は言い当てられる。ここは直していない(下の「限界」)。",
+        "",
+        "## 進め方(買い手が選ぶ。2026-12-12)",
+        "",
+        "- 買い手は交渉の前に、進め方を「早くまとめる・バランス」から選ぶ。選ばなければバランス(進め方を足す前と同じ規則・同じ数字)。",
+        "- 変わるのは買い手の AI の動きだけ:1〜3 往復目に、上限の手前のどこまで上げるか(バランス 60%・早くまとめる 85%)と、"
+        "4 往復目の合意額の位置の範囲(バランス 15〜85%・早くまとめる 35〜95%)。売り手の AI の提示の出し方・最大 4 往復・"
+        "「合意するかどうかは上限 >= 最低価格だけで決まる」は、どの進め方でも同じ。キャラ(口調)は金額に入らない。",
+        "- 売り手の側を変えない理由:わざと不成立にして最低価格を探る買い手は、いちばん漏れる進め方を選べる。売り手の提示の出方が進め方で変わらなければ、"
+        "どれを選んでも探れることは同じ(下の表の「探る買い手」は進め方によらない)。",
+        "- 「じっくり」(買い手が得をする向き)は入れなかった。合意額の位置の範囲を下にずらす案(15〜70%・10〜80%)は、合意額が最低価格に寄って、"
+        "合意のあと最低価格を言い当てられる割合が上がった(400 組の試算)。範囲を変えずに、買い手が 1〜3 往復目に上げる範囲だけを 40% に狭める案も、"
+        "この表と同じ 1 万回ずつで測ると、言い当てられる割合が 3 つの条件で 0.1〜1.8 ポイント上がり(見本に近い 43.9% → 45.5%、初期値 47.7% → 47.8%、"
+        "広め 32.1% → 33.9%)、売り手の取り分は 44.8% → 44.4%・50.2% → 50.4%・54.5% → 50.1% とほとんど変わらなかった。最低価格の秘密を悪くせずに買い手の得を増やす方法は見つかっていない。",
+        "- 売り手(出品者)には選ばせない:売り手の提示の出し方を変えると、最低価格の漏れ方が進め方ごとに変わり、測り直しと DB の列(本番のマイグレーション)が要る。",
+        "",
+    ]
+    for c in sim["conditions"]:
+        rows = {rule.BALANCED: c["results"][after], **c["paces"]}
+        lines += [f"### {c['label']}", "", "| 進め方 | 合意率 | 平均の往復 | 4 往復目まで進んだ合意 | 売り手の取り分 | 買い手の得(上限より安く) | 売り手の得(最低価格より高く) "
+                  "| 合意のあと最低価格を言い当てられる割合 | 不成立で最後の提示が上限のすぐ下 |", "|---|---|---|---|---|---|---|---|---|"]
+        for p in PACE_KEYS:
+            r = rows[p]
+            lines.append(f"| {rule.PACES[p]['label']} | {_pct(r['efficiency'])} | {r['rounds_mean']:.2f} | {_pct(r['last_round_rate'])} | "
+                         f"{_pct(r['seller_share_mean'])} | {_pct(r['below_max_mean'])} | {_pct(r['above_floor_mean'])} | "
+                         f"{_pct(r['floor_after_agreement']['guess_rate'])} | {_pct(r['no_deal_just_below_rate'])} |")
+        lines += ["", f"探る買い手(不成立 5 回)が最低価格を言い当てる割合:{_pct(c['probing']['after_5_no_deals']['guess_rate'])}(どの進め方でも同じ)", ""]
+    lines += [
+        "- 読み方:早くまとめるは、売り手の取り分が大きく(買い手の得が小さく)なる代わりに、売り手の提示に早く届いて 4 往復を待たずに合意することがある。"
+        "ただし「見本に近い」「上限は初期値」では、4 往復目まで進む合意が 95% 以上で、早く終わることはまれ。早くまとめるの実質は「相手に多めに譲る」。どの進め方でも、合意できる組は全部合意し、最低価格割れ・上限超えの合意は 0 件。",
+        "- 早くまとめるは、不成立のとき最後の提示が上限のすぐ下になる割合が上がる(上限の近くまで早く上げるので)。買い手が自分で選ぶ進め方なので、画面で「上限に近い金額まで早く出します」と伝える。",
         "",
         "## 限界",
         "",

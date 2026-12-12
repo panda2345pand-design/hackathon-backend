@@ -46,7 +46,15 @@ def _condition(c: dict, key: str) -> dict:
         # わざと不成立にして探る買い手が、最低価格を言い当てられる割合
         "probing": {"after_1_no_deal": probing["after_1_no_deal"]["guess_rate"],
                     "after_5_no_deals": probing["after_5_no_deals"]["guess_rate"]},
+        # 進め方ごとの数字(バランスはいまの規則そのもの)。探る買い手の数字は進め方によらないので、ここには入れない
+        "paces": [_pace(p, result if p == negotiation_rule.BALANCED else c["paces"][p]) for p in negotiation_rule.PACES],
     }
+
+
+def _pace(key: str, r: dict) -> dict:
+    return {"key": key, "label": negotiation_rule.PACES[key]["label"], "efficiency": r["efficiency"], "rounds_mean": r["rounds_mean"],
+            "seller_share_mean": r["seller_share_mean"], "buyer_saving_mean": r["below_max_mean"],
+            "guess_rate": r["floor_after_agreement"]["guess_rate"]}
 
 
 @lru_cache(maxsize=1)

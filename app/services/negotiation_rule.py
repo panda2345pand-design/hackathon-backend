@@ -74,6 +74,37 @@ SELLER_LAST_STEP_MIN, SELLER_LAST_STEP_MAX = 0.60, 0.90
 SETTLE_SHARE = (0.15, 0.85)
 AGREED, NO_DEAL = "agreed", "no_deal"
 
+# 進め方(買い手が交渉の前に選ぶ)。変わるのは買い手の AI の動き方だけ:1〜3 往復目にどこまで上げるか(buyer_reach)と、
+# 4 往復目の合意額の位置の範囲(settle_share)。売り手の AI の動き(出品価格から自分の下限までの提示)と、
+# 「合意するかどうかは上限 >= 最低価格だけで決まる」「最大 4 往復」は、どの進め方でも同じ。
+# 売り手の側を変えない理由:不成立の交渉で最低価格を探る買い手は、いちばん漏れる進め方を選べる。売り手の提示の出方が同じなら、
+# どの進め方を選んでも、売り手の提示から分かることは同じ(docs/negotiation_report.md の「進め方」)。
+# 早くまとめるは位置の範囲を上(35〜95%)にずらす。合意額が最低価格から離れるので、合意のあと最低価格を言い当てられる割合は下がる。
+# 「じっくり」(買い手が得をする向き)は入れなかった:位置の範囲を下にずらす(15〜70%・10〜80%)と、合意額が最低価格に寄って言い当てられる割合が上がり、
+# 範囲を変えずに買い手がゆっくり上げるだけ(1〜3 往復目の上げ幅 40%)でも、1 万回ずつ測ると言い当てられる割合が 0.1〜1.8 ポイント上がり、
+# 買い手の得はほとんど変わらなかった(2026-12-12。docs/negotiation_report.md の「進め方」)。最低価格の秘密を悪くしないで買い手の得を増やす方法は見つかっていない
+# balanced の数字は進め方を足す前の規則そのもの(None = モジュールの BUYER_REACH・SETTLE_SHARE を読む。シミュレーションが差しかえるため)
+QUICK, BALANCED = "quick", "balanced"
+PACES = {
+    QUICK: {"label": "早くまとめる", "buyer_reach": 0.85, "settle_share": (0.35, 0.95)},
+    BALANCED: {"label": "バランス", "buyer_reach": None, "settle_share": None},
+}
+
+
+def normalize_pace(pace) -> str:
+    """知らない値・省略は balanced(進め方を足す前と同じ数字)。"""
+    return pace if pace in PACES else BALANCED
+
+
+def pace_reach(pace: str = BALANCED) -> float:
+    value = PACES[normalize_pace(pace)]["buyer_reach"]
+    return BUYER_REACH if value is None else value
+
+
+def pace_settle_share(pace: str = BALANCED) -> tuple[float, float]:
+    value = PACES[normalize_pace(pace)]["settle_share"]
+    return SETTLE_SHARE if value is None else tuple(value)
+
 
 def new_seed() -> str:
     """本番の交渉で使う乱数の種。OS の乱数から作る 128 ビットの値で、外から予測も再現もできない。
@@ -152,12 +183,12 @@ def _path(rng: random.Random, steps: int, reach: int) -> list[int]:
     return [rng.choice(band) for band in bands] + [steps]
 
 
-def buyer_reach(steps: int) -> int:
-    """買い手が 1〜3 往復目に出す段の上の端(下から BUYER_REACH まで。少なくとも 3 段。上限の段は入れない)。"""
-    return max(ROUNDS - 2, min(steps - 1, int(steps * BUYER_REACH)))
+def buyer_reach(steps: int, pace: str = BALANCED) -> int:
+    """買い手が 1〜3 往復目に出す段の上の端(下から BUYER_REACH まで。進め方で変わる。少なくとも 3 段。上限の段は入れない)。"""
+    return max(ROUNDS - 2, min(steps - 1, int(steps * pace_reach(pace))))
 
 
-def _plan(price: int, floor: int, max_price: int, seed) -> tuple[list[int], list[int], random.Random]:
+def _plan(price: int, floor: int, max_price: int, seed, pace: str = BALANCED) -> tuple[list[int], list[int], random.Random]:
     """各往復の提示の予定(買い手 4 つ・売り手 4 つ)と、そのあとの乱数。乱数を引く順番は変えない(seller_limit・buyer_limit が同じ順で引く)。
     買い手の予定は、限度(buyer_limit_of)で頭を打つ。だから 4 つ目は、いつも限度そのもの。段の選び方(はしごと帯)は 2026-12-07 の夜のまま
     変えていないので、1〜3 往復目の提示は、上限が 300 円以下の買い手を除いて、前と同じ。"""
@@ -168,7 +199,7 @@ def _plan(price: int, floor: int, max_price: int, seed) -> tuple[list[int], list
     buys = buyer_ladder(price, max_price, rng.uniform(*BUYER_START_SHARE), raises=ROUNDS - 1 if max_price >= floor else ROUNDS)
     seller_steps, buyer_steps = len(sells) - 1, len(buys) - 1
     seller_path = _path(rng, seller_steps, seller_steps - 1)
-    buyer_path = _path(rng, buyer_steps, buyer_reach(buyer_steps))
+    buyer_path = _path(rng, buyer_steps, buyer_reach(buyer_steps, pace))
     limit = buyer_limit_of(buys)
     return [min(buys[i], limit) for i in buyer_path], [sells[i] for i in seller_path], rng
 
@@ -197,8 +228,9 @@ def settle_price(floor: int, ceiling: int, share: float) -> int:
     return ceiling - min(_round_to_unit(room * (1 - share)), room // UNIT * UNIT)
 
 
-def negotiate(price: int, floor: int, max_price: int, seed) -> dict:
+def negotiate(price: int, floor: int, max_price: int, seed, pace: str = BALANCED) -> dict:
     """交渉を最後まで進める。price = 出品価格、floor = 売り手の最低価格、max_price = 買い手の上限、seed = 歩み寄り方を決める乱数の種。
+    pace = 買い手が選んだ進め方(PACES。省略・知らない値は balanced = 進め方を足す前と同じ結果)。
     返り値:{"outcome": "agreed" | "no_deal", "agreed_price": int | None,
             "rounds": [{"round": 1, "buyer_offer": int, "seller_ask": int}, ...]}
     合意したら、その往復で rounds は終わる。"""
@@ -206,7 +238,8 @@ def negotiate(price: int, floor: int, max_price: int, seed) -> dict:
         return {"outcome": AGREED, "agreed_price": price,
                 "rounds": [{"round": 1, "buyer_offer": price, "seller_ask": price}]}
 
-    offers, asks, rng = _plan(price, floor, max_price, seed)
+    pace = normalize_pace(pace)
+    offers, asks, rng = _plan(price, floor, max_price, seed, pace)
     rounds = []
     for r in range(1, ROUNDS + 1):
         buyer_offer, seller_ask = offers[r - 1], asks[r - 1]
@@ -238,7 +271,7 @@ def negotiate(price: int, floor: int, max_price: int, seed) -> dict:
     # 上の端は「買い手の上限」と「売り手が 3 往復目に見せた提示」の低いほう(売り手が一度見せた金額より高くは売らない)
     previous = rounds[-2]
     ceiling = min(max_price, previous["seller_ask"])
-    agreed = settle_price(floor, ceiling, rng.uniform(*SETTLE_SHARE))
+    agreed = settle_price(floor, ceiling, rng.uniform(*pace_settle_share(pace)))
     # 買い手の AI も、最後の往復で歩み寄る:3 往復目に出した提示より 100 円以上高くする(上の端までしか上げない。
     # 上限が 1 円の買い手は、1 円のまま)。前の提示より安くしない = 一度出した金額は取り消さない、もこれで守られる。
     # 売り手の側(3 往復目に見せた提示より高くしない)は、上の端の決め方でもう守られている
@@ -250,9 +283,14 @@ def negotiate(price: int, floor: int, max_price: int, seed) -> dict:
     return {"outcome": AGREED, "agreed_price": agreed, "rounds": rounds}
 
 
+def pace_constants() -> dict:
+    """進め方ごとの数字(成績表・画面で使う)。"""
+    return {k: {"label": v["label"], "buyer_reach": pace_reach(k), "settle_share": list(pace_settle_share(k))} for k, v in PACES.items()}
+
+
 def constants() -> dict:
     """規則の数字の一覧(成績表に「どの規則で測ったか」を残すため)。"""
-    return {"rounds": ROUNDS, "start_percent": START_PERCENT, "buyer_start_share": list(BUYER_START_SHARE),
+    return {"rounds": ROUNDS, "paces": pace_constants(), "start_percent": START_PERCENT, "buyer_start_share": list(BUYER_START_SHARE),
             "buyer_reach": BUYER_REACH, "unit": UNIT,
             "seller_last_step": [SELLER_LAST_STEP_MIN, SELLER_LAST_STEP_MAX], "settle_share": list(SETTLE_SHARE)}
 
@@ -266,7 +304,7 @@ def fingerprint() -> str:
         price = (1500, 3000, 4000, 6500, 12000, 30000)[i % 6]
         floor = price * (55 + 9 * (i % 5)) // 100      # 出品価格の 55〜91%
         max_price = price * (50 + 7 * (i % 8)) // 100  # 出品価格の 50〜99%
-        out = negotiate(price, floor, max_price, seed=f"fingerprint:{i}")
+        out = negotiate(price, floor, max_price, seed=f"fingerprint:{i}", pace=tuple(PACES)[i % len(PACES)])
         outcomes.append([out["agreed_price"]] + [[r["buyer_offer"], r["seller_ask"]] for r in out["rounds"]])
     return hashlib.sha256(json.dumps([constants(), outcomes]).encode()).hexdigest()[:16]
 
@@ -279,5 +317,17 @@ def rule_text() -> str:
             f"2 つの AI は最大 {ROUNDS} 往復で、毎往復かならず歩み寄ります"
             "(歩み寄る幅は毎回変え、相手の限度額を推測しにくくします。限度に達した AI は、それ以上は動きません)。"
             "最後の往復まで進んだときは、最低価格と上限のあいだの金額を規則が決めます。"
+            "買い手が選ぶ進め方(早くまとめる・バランス)で変わるのは、買い手の AI の上げ方と、最後の往復の金額の位置の範囲だけです。"
             "どちらの AI も、一度出した金額は取り消しません。"
             "実際の交渉では、Gemini はせりふだけを書きます。")
+
+
+PACE_TEXT = {
+    QUICK: "上限の近くまで早めに上げ、相手に多めに譲ります。合意額は高めです。売り手の提示に届けば 4 往復を待たずに合意します。",
+    BALANCED: "ふだんの進め方です。合意額は、最低価格と上限のあいだのおよそ真ん中です。",
+}
+
+
+def pace_options() -> list[dict]:
+    """画面に出す進め方の一覧(金額は入れない。数字の違いは成績表 = docs/negotiation_report.md)。"""
+    return [{"key": k, "label": PACES[k]["label"], "description": PACE_TEXT[k]} for k in PACES]

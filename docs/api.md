@@ -31,7 +31,7 @@
 | GET | /items/{id} | 任意 | | ItemDetail |
 | POST | /items | ✔ | `{title, description, category, brand?, condition, price, image_url?, min_price?}` | 201 ItemDetail。禁止物なら 422 code=prohibited。min_price が 1 未満か price より大きいと 422 code=invalid_min_price |
 | PATCH | /items/{id}/min-price | ✔(出品者のみ) | `{min_price: int \| null}`(必須。null = 自動交渉をやめる) | ItemDetail。他人は 403 code=not_seller、範囲の外は 422 code=invalid_min_price |
-| POST | /items/{id}/auto-negotiate | ✔ | `{max_price, persona?}`(1〜9,999,999。persona は下の「買い手 AI のキャラ」) | Negotiation(下の「AI 同士の価格交渉」) |
+| POST | /items/{id}/auto-negotiate | ✔ | `{max_price, persona?, pace?}`(1〜9,999,999。persona は下の「買い手 AI のキャラ」、pace は下の「進め方」) | Negotiation(下の「AI 同士の価格交渉」) |
 | POST | /items/{id}/ai-clerk | — | `{mode: "qa" \| "pitch", question}` | `{reply, highlights, disclaimer, source}`(下の「AI 専属店員」) |
 | GET | /items/{id}/negotiations | ✔ | | `{negotiations:[Negotiation]}` 新しい順 |
 | POST | /items/{id}/purchase | ✔ | | 201 Order。自分の商品 403 code=own_item、売り切れ 409 code=sold |
@@ -53,9 +53,9 @@
 | POST | /images | ✔ | multipart/form-data、フィールド名 `file` | 201 `{id, url, content_type}`(下の「写真」) |
 | GET | /images/{id} | — | | 画像のバイト列。無ければ 404 code=image_not_found |
 | POST | /ai/describe-image | ✔ | `{image_id}` | `{title, category, condition, brand, description, source}`(下の「写真」) |
-| POST | /ai/negotiation-preview | — | `{list_price, min_price, max_price}`(どれも 1〜9,999,999 の整数) | 規則の試し台の結果(下の「規則の試し台」)。min_price > list_price は 422 code=invalid_min_price |
+| POST | /ai/negotiation-preview | — | `{list_price, min_price, max_price, pace?}`(3 つは 1〜9,999,999 の整数。pace は下の「進め方」。返り値にも `pace`) | 規則の試し台の結果(下の「規則の試し台」)。min_price > list_price は 422 code=invalid_min_price |
 | POST | /ai/attention | — | `{title, category, condition, brand?, price}` | いつも `{available: false}`(下の「いいねされやすさ」) |
-| GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}, negotiation: {rule, simulation}}`(`negotiation` は下の「AI 同士の交渉の成績表」) |
+| GET | /ai/info | — | | `{gemini: {connected, model}, ml: {…, attention: {available: false, reason}}, negotiation: {rule, simulation, paces}}`(`negotiation` は下の「AI 同士の交渉の成績表」。`paces` は進め方の一覧 `[{key, label, description}]`。`simulation.conditions[]` に進め方ごとの数字 `paces: [{key, label, efficiency, rounds_mean, seller_share_mean, buyer_saving_mean, guess_rate}]`) |
 | GET | /me/notifications | ✔ | query: limit(既定 20、1〜100) | `{unread_count, notifications:[Notification]}` 新しい順 |
 | POST | /me/notifications/read-all | ✔ | | `{unread_count: 0}` |
 | POST | /auctions | ✔ | `{item_id?, title, description?, image_url?, start_price, reserve_price, duration_seconds?, mode?, seed_demo_bots?}` | 201 部屋(下の「AI ライブ競り」) |
@@ -173,7 +173,7 @@
 数字と決め方は [negotiation_report.md](negotiation_report.md)。
 
 ### `POST /items/{id}/auto-negotiate`(認証必須・買い手)
-入力 `{"max_price": int, "persona": "standard"}`(max_price は 1 以上 9,999,999 以下。範囲の外は標準の 422。persona は任意。下の「買い手 AI のキャラ」)
+入力 `{"max_price": int, "persona": "standard", "pace": "balanced"}`(max_price は 1 以上 9,999,999 以下。範囲の外は標準の 422。persona・pace は任意。下の「買い手 AI のキャラ」「進め方」)
 
 返り値 200(Negotiation):
 ```json
@@ -200,6 +200,7 @@
 }
 ```
 - `persona`(2026-12-12 追加): この交渉で使った買い手 AI のキャラ。POST の返り値だけに入れた値が入る。DB には保存しないので、`GET /items/{id}/negotiations` ではいつも `standard`
+- `pace`(2026-12-12 追加): この交渉の進め方。`persona` と同じく POST の返り値だけ。DB には保存しないので、一覧ではいつも `balanced`(出品者に買い手の進め方は見せない)
 - `outcome`: `agreed` | `no_deal`。`agreed_price` と `offer_id` は no_deal なら null
 - `max_price`: 買い手本人への返り値にだけ入る(出品者が読むと null)
 - **取引ごとの「得」は、本人の側だけ**(2026-12-08)。得 = 取引しなかった場合と比べた得(買い手は `max_price − agreed_price`、出品者は `agreed_price − 自分の min_price`)。
@@ -568,6 +569,20 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - Gemini には、`standard` 以外のとき口調の指示を 1 文だけ足す。`standard` のプロンプト・定型文は、キャラを足す前と 1 字も同じ(`test_persona_prompt_only_adds_one_tone_sentence`)
 - 限度を言わせない検査(売り手は下限を、買い手は上限を言わない)は、どのキャラでも同じ。キャラの定型文もこの検査を通る(`test_persona_lines_pass_the_same_guards_as_standard`)
 - 売り手のせりふはキャラで変わらない
+
+## 進め方(pace。2026-12-12)
+`POST /items/{id}/auto-negotiate`・`POST /ai/negotiation-preview` の入力に `pace` を足せる。キャラ(口調だけ)と違い、**金額の規則に渡す**(買い手が自分で選ぶ、公開した計算の決まりの違い。Gemini は金額を決めない)。
+
+| pace | 表示名 | 1〜3 往復目に上限の手前のどこまで上げるか | 4 往復目の合意額の位置(0 = 最低価格、1 = 上の端) |
+|---|---|---|---|
+| `quick` | 早くまとめる | 85% | 35〜95% |
+| `balanced` | バランス | 60% | 15〜85% |
+
+- 省略・知らない値は `balanced`(422 にしない)。`balanced` は進め方を足す前と 1 円も変わらない(`tests/test_negotiation_pace.py`)
+- どの進め方でも同じ:最大 4 往復、合意するかどうかは「上限 >= 最低価格」だけで決まる、売り手の AI の提示の出し方(同じ乱数の種なら同じ提示)、上限そのものは出さない
+- 「じっくり」(買い手が得をする向き)は無い。最低価格を言い当てられる割合が上がるため(negotiation_report.md の「進め方」)。`patient` などの知らない値は `balanced`
+- 売り手(出品者)は選べない。売り手の提示の出し方を変えると、最低価格の漏れ方が進め方ごとに変わるため
+- 数字(進め方ごとの取り分・往復の数・言い当てられる割合)は [negotiation_report.md](negotiation_report.md) の「進め方」
 
 ## AI 専属店員(`POST /items/{id}/ai-clerk`。2026-12-12)
 ログインなし。商品ページで、出品者の代わりに AI が商品を紹介し、買い手の質問に即答する(出品者にコメントで聞く気まずさ・返信待ちをなくす)。

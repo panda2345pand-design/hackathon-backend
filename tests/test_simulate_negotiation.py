@@ -251,7 +251,13 @@ def test_ai_info_returns_the_report(client):
         assert set(c) == {"key", "label", "assumption", "runs", "feasible", "agreed", "unsafe", "buyer_saving_mean", "discount_mean",
                           "seller_gain_mean", "seller_share_mean", "at_max_rate", "at_floor_rate", "one_sided_rate", "lowball", "still_rate",
                           "guess_rate", "yen_by_price",
-                          "buyer_max_known_rate", "probing"}
+                          "buyer_max_known_rate", "probing", "paces"}
+        # 進め方ごとの数字(2026-12-12)。どの進め方でも合意できる組は全部合意し、早くまとめるは売り手の取り分が大きく、言い当てられる割合は上がらない
+        paces = {p["key"]: p for p in c["paces"]}
+        assert list(paces) == ["quick", "balanced"] and all(p["efficiency"] == 1.0 for p in paces.values())
+        assert paces["balanced"]["guess_rate"] == c["guess_rate"] and paces["balanced"]["seller_share_mean"] == c["seller_share_mean"]
+        assert paces["quick"]["seller_share_mean"] > paces["balanced"]["seller_share_mean"]
+        assert paces["quick"]["guess_rate"] <= paces["balanced"]["guess_rate"]
         assert c["agreed"] == c["feasible"] and c["unsafe"] == 0 and c["label"] and c["assumption"]
         assert 0 < c["buyer_saving_mean"] < c["discount_mean"] < 0.3 and 0 < c["seller_gain_mean"] < 0.2
         assert 0.44 <= c["seller_share_mean"] <= 0.56 and c["buyer_max_known_rate"] == 0
