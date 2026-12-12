@@ -1,6 +1,6 @@
 """ジャンル特集と期間限定の特集。
 
-常設のジャンル(約10)は、商品名・説明・カテゴリに出てくる言葉の規則で分ける(Gemini は使わない)。
+常設のジャンル(約10)は、商品名・説明に出てくる言葉と、カテゴリの組み合わせの規則で分ける(Gemini は使わない)。
 なぜ規則か:一覧を開くたびに Gemini を呼ぶと遅く、料金もかかる。言葉の規則なら毎回同じ結果になり、
 「なぜこのジャンルに入ったか(どの言葉が出てきたか)」をそのまま画面に出せる。
 1つの商品が複数のジャンルに入ってよい(例:ピンクの古着のワンピース=かわいい・古着)。
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-import json
 import logging
 import re
 import threading
@@ -27,46 +26,79 @@ JST = timezone(timedelta(hours=9))
 
 @dataclass(frozen=True)
 class Genre:
+    """ジャンルの言葉の規則。
+
+    strong:それだけでそのジャンルと言える言葉(例「ぬいぐるみ」「kimono」)。商品名か説明にあれば入れる。
+    weak:色・お菓子・形のように、それだけでは外れやすい言葉(例「pink」「candy」)。
+          商品名にあり、かつカテゴリが weak_categories のどれかのときだけ入れる。
+          なぜ:「PINK LUGGAGE(その他)」「Pink Princess Philodendron(観葉植物)」「Candy Dish(食器)」が
+          かわいいものに並んだ(2026-12-12、ふうたの確認)。色やお菓子の言葉は、服・こども・おもちゃのときだけ効かせる。
+    never:商品名にあれば入れない言葉(例:レトロの「jordan」= スニーカーの型名「Retro High」)。
+    """
     slug: str
-    words: tuple[str, ...]  # 商品名・説明に出てきたら入れる言葉(英語は単語の区切りで、日本語は部分一致で探す)
-    categories: tuple[str, ...] = ()  # このカテゴリの商品は言葉が無くても入れる(カテゴリとジャンルがほぼ同じものだけ)
+    strong: tuple[str, ...]
+    weak: tuple[str, ...] = ()
+    weak_categories: tuple[str, ...] = ()
+    never: tuple[str, ...] = ()
 
 
+CLOTHES = ("Women", "Men", "Kids")
 GENRES: tuple[Genre, ...] = (
-    Genre("kawaii", ("cute", "kawaii", "pink", "plush", "plushie", "bow", "ribbon", "heart", "bunny", "kitty", "pastel",
-                     "sanrio", "squishmallow", "lace", "frill", "sweet", "candy", "かわいい", "可愛い", "ピンク", "ぬいぐるみ",
-                     "リボン", "パステル", "ハート", "うさぎ", "フリル")),
-    Genre("retro", ("retro", "vintage", "antique", "70s", "80s", "90s", "1970s", "1980s", "1990s", "cassette", "vinyl",
-                    "record", "polaroid", "film camera", "walkman", "game boy", "gameboy", "nintendo 64", "super nintendo",
-                    "famicom", "typewriter", "レトロ", "昭和", "平成", "カセット", "レコード", "ブラウン管", "ファミコン", "アンティーク"),
-          ("Vintage & collectibles",)),
-    Genre("outdoor", ("outdoor", "camping", "camp", "tent", "hiking", "trail", "fishing", "backpack", "lantern", "climbing",
-                      "kayak", "bike", "cycling", "golf", "patagonia", "north face", "columbia", "coleman",
-                      "アウトドア", "キャンプ", "登山", "釣り", "テント", "ランタン"),
-          ("Sports & outdoors", "Garden & Outdoor")),
-    Genre("oshi", ("anime", "manga", "figure", "figurine", "funko", "pokemon", "one piece", "tcg", "trading card", "photocard",
-                   "kpop", "k-pop", "bts", "idol", "acrylic stand", "keychain", "promo", "psa", "推し", "グッズ", "アクスタ",
-                   "トレカ", "缶バッジ", "フィギュア", "アニメ", "ライブ"),
-          ("Toys & Collectibles",)),
-    Genre("study", ("textbook", "textbooks", "notebook", "planner", "journal", "calculator", "pen", "pens", "pencil",
-                    "study", "exam", "workbook", "dictionary", "stationery", "参考書", "問題集", "教科書", "受験", "文房具",
-                    "ノート", "辞書", "英検", "単語帳"),
-          ("Books", "Office")),
-    Genre("minimal", ("minimal", "minimalist", "simple", "plain", "basic", "neutral", "linen", "muji",
-                      "storage", "organizer", "シンプル", "無地", "無印", "ミニマル", "リネン", "収納")),
-    Genre("street", ("sneaker", "sneakers", "jordan", "yeezy", "dunk", "air max", "supreme", "stussy", "hoodie", "graphic tee",
-                     "skate", "skateboard", "streetwear", "snapback", "cargo", "oversized", "bape", "ストリート", "スニーカー",
-                     "パーカー", "スケボー")),
-    Genre("wa", ("japanese", "japan", "kimono", "yukata", "obi", "matcha", "tea set", "teapot", "sake", "bonsai", "origami",
-                 "furoshiki", "noren", "chopsticks", "和", "着物", "浴衣", "帯", "陶器", "漆", "手ぬぐい", "風呂敷", "抹茶", "茶器",
-                 "こけし", "和柄")),
-    Genre("gadget", ("iphone", "ipad", "macbook", "airpods", "laptop", "headphones", "earbuds", "speaker", "camera", "lens",
-                     "drone", "smartwatch", "apple watch", "kindle", "switch", "playstation", "xbox", "keyboard", "mouse",
-                     "charger", "multimeter", "ガジェット", "イヤホン", "カメラ", "レンズ", "スマホ", "タブレット"),
-          ("Electronics",)),
-    Genre("furugi", ("vintage tee", "vintage shirt", "denim", "levi", "levis", "levi's", "y2k", "thrift", "flannel",
-                     "cardigan", "jacket", "corduroy", "band tee", "carhartt", "ralph lauren", "polo", "古着", "デニム",
-                     "ヴィンテージ", "ビンテージ", "ジャケット", "カーディガン")),
+    Genre("kawaii",
+          strong=("kawaii", "plush", "plushie", "plushies", "squishmallow", "squishmallows", "jellycat", "sanrio", "hello kitty",
+                  "my melody", "kuromi", "かわいい", "可愛い", "ぬいぐるみ", "ゆめかわ"),
+          weak=("pink", "cute", "bow", "ribbon", "heart", "bunny", "pastel", "lace", "frill", "ruffle", "sweet",
+                "candy", "strawberry", "ピンク", "リボン", "パステル", "ハート", "うさぎ", "フリル"),
+          weak_categories=CLOTHES + ("Toys & Collectibles", "Handmade", "Beauty", "Arts & Crafts")),
+    Genre("retro",
+          strong=("retro", "vintage", "antique", "mid-century", "mid century", "pyrex", "1950s", "1960s", "1970s", "1980s",
+                  "1990s", "70s", "80s", "90s", "cassette", "vinyl", "45 rpm", "vhs", "polaroid", "film camera", "walkman",
+                  "game boy", "gameboy", "nintendo 64", "super nintendo", "famicom", "typewriter", "レトロ", "昭和", "平成",
+                  "カセット", "レコード", "ブラウン管", "ファミコン", "アンティーク"),
+          never=("jordan", "retro high", "retro low")),
+    Genre("outdoor",
+          strong=("outdoor", "outdoors", "camping", "camp", "tent", "hiking", "trail", "fishing", "lantern", "climbing",
+                  "kayak", "hammock", "sleeping bag", "cooler", "snowboard", "bike", "bicycle", "bycicle",
+                  "cycling", "patagonia", "north face", "columbia", "coleman", "snow peak", "キャンプ", "登山", "釣り",
+                  "テント", "ランタン"),
+          # 「Kickee ski footie」(赤ちゃんの服の名前)のように、スキーの言葉は服にも出てくるので、スポーツのカテゴリのときだけ
+          weak=("ski", "skis", "backpack"), weak_categories=("Sports & outdoors", "Garden & Outdoor")),
+    Genre("oshi",
+          strong=("anime", "manga", "figure", "figurine", "funko", "pop mart", "smiski", "pokemon", "one piece", "yu-gi-oh",
+                  "tcg", "trading card", "photocard", "kpop", "k-pop", "bts", "stray kids", "ateez", "twice", "album",
+                  "lightstick", "hot toys", "marvel legends", "mafex", "cosplay", "rookie", "psa", "enamel pin",
+                  "acrylic stand", "推し", "アクスタ", "トレカ", "缶バッジ", "フィギュア", "アニメ")),
+    Genre("study",
+          strong=("textbook", "textbooks", "workbook", "notebook", "planner", "journal", "calculator", "pencil", "pencils",
+                  "pen", "pens", "binder", "calligraphy", "stationery", "flashcards", "dictionary", "study",
+                  "exam", "novel", "参考書", "問題集", "教科書", "受験", "文房具", "ノート", "辞書", "英検", "単語帳"),
+          # 「highlighter yellow」は色の名前としても使われる(キッズのかばん)ので、本・文房具・画材のときだけ
+          weak=("book", "books", "highlighter"), weak_categories=("Books", "Office", "Arts & Crafts"),
+          never=("manga", "comic", "comics")),
+    Genre("minimal",
+          strong=("minimal", "minimalist", "simple", "plain", "neutral", "linen", "muji", "rae dunn", "シンプル", "無地",
+                  "無印", "ミニマル", "リネン"),
+          weak=("white", "slim", "ceramic", "glass", "stainless", "wood", "wooden", "candle", "basic"),
+          weak_categories=("Home",), never=("confetti", "sprinkle", "glitter")),
+    Genre("street",
+          strong=("sneaker", "sneakers", "jordan", "yeezy", "dunk", "air max", "supreme", "stussy", "hoodie", "graphic tee",
+                  "skate", "skateboard", "streetwear", "snapback", "bape", "off-white", "ストリート", "スニーカー", "スケボー")),
+    Genre("wa",
+          strong=("kimono", "yukata", "matcha", "sake", "bonsai", "origami", "furoshiki", "noren", "chopsticks", "samurai",
+                  "yojimbo", "geisha", "kokeshi", "daruma", "tenugui", "washi", "fujin", "raijin", "着物", "浴衣", "陶器", "漆",
+                  "手ぬぐい", "風呂敷", "抹茶", "茶器", "こけし", "和柄", "和風"),
+          weak=("japanese", "japan", "tea set", "teapot"),
+          weak_categories=("Home", "Handmade", "Arts & Crafts", "Women", "Men")),
+    Genre("gadget",
+          strong=("iphone", "ipad", "macbook", "airpods", "laptop", "headphones", "earbuds", "speaker", "camera", "lens",
+                  "drone", "smartwatch", "apple watch", "kindle", "nintendo switch", "playstation", "ps4", "ps5", "xbox",
+                  "oculus", "controller", "gaming mouse", "keyboard", "charger", "multimeter", "gopro", "ガジェット", "イヤホン",
+                  "カメラ", "レンズ", "スマホ", "タブレット"),
+          weak=("switch", "mouse", "console"), weak_categories=("Electronics",)),
+    Genre("furugi",
+          strong=("古着", "levi's", "levis", "flannel", "corduroy", "harris tweed", "carhartt", "band tee", "denim", "デニム"),
+          weak=("vintage", "retro", "thrift", "y2k", "90s", "80s", "70s", "used", "ヴィンテージ", "ビンテージ"),
+          weak_categories=CLOTHES, never=("jordan",)),
 )
 GENRE_SLUGS = tuple(g.slug for g in GENRES)
 _BY_SLUG = {g.slug: g for g in GENRES}
@@ -79,23 +111,39 @@ def _pattern(word: str) -> re.Pattern:
     return re.compile(re.escape(word))
 
 
-_PATTERNS = {g.slug: [(w, _pattern(w)) for w in g.words] for g in GENRES}
+def _compile(words: tuple[str, ...]) -> list[tuple[str, re.Pattern]]:
+    return [(w, _pattern(w)) for w in words]
+
+
+_RULES = {g.slug: (_compile(g.strong), _compile(g.weak), _compile(g.never)) for g in GENRES}
+# 見本データの説明は「〇〇の「商品名」。カテゴリ:スポーツ・アウトドア。状態:良い。」の形で、カテゴリ名が入っている。
+# そのまま探すと「アウトドア」「ヴィンテージ」がカテゴリ名から当たるので、カテゴリと状態の文は外してから探す
+_BOILERPLATE = re.compile(r"(カテゴリ|状態)\s*[::][^。\n]*。?")
+
+
+def _first(rules: list[tuple[str, re.Pattern]], text: str) -> str | None:
+    return next((w for w, p in rules if p.search(text)), None)
 
 
 def classify(title: str, description: str | None, category: str | None) -> dict[str, dict]:
-    """商品が入るジャンルと、その根拠。{slug: {"source": "title"|"description"|"category", "word": 言葉}}。
-    根拠は「商品名」→「説明」→「カテゴリ」の順に、最初に見つかった1つだけ返す(画面に小さく出す)。"""
-    t, d = (title or "").lower(), (description or "").lower()
+    """商品が入るジャンルと、その根拠。{slug: {"source": "title"|"description", "word": 言葉}}。
+    根拠は「商品名」→「説明」の順に、最初に見つかった1つだけ返す(画面に小さく出す)。"""
+    t = (title or "").lower()
+    d = _BOILERPLATE.sub("", (description or "").lower())
     out: dict[str, dict] = {}
     for g in GENRES:
+        strong, weak, never = _RULES[g.slug]
+        if _first(never, t):
+            continue
         for source, text in (("title", t), ("description", d)):
-            hit = next((w for w, p in _PATTERNS[g.slug] if p.search(text)), None)
+            hit = _first(strong, text)
             if hit:
                 out[g.slug] = {"source": source, "word": hit}
                 break
         else:
-            if category and category in g.categories:
-                out[g.slug] = {"source": "category", "word": category}
+            hit = _first(weak, t) if category in g.weak_categories else None
+            if hit:
+                out[g.slug] = {"source": "title", "word": hit}
     return out
 
 
@@ -151,7 +199,7 @@ def active_seasons(today: date) -> list[dict]:
         if span:
             out.append({"id": f"season-{s.id}", "kind": "season", "title": s.title, "lead": s.lead,
                         "starts_on": span[0].isoformat(), "ends_on": span[1].isoformat(), "words": list(s.words),
-                        "basis": "季節の定義(毎年同じ期間に出します)", "sources": [], "queries": [],
+                        "basis": "季節の定義(毎年同じ期間に出します)", "sources": [], "queries": [], "search_entry_html": None,
                         "researched_at": None})
     return out
 
@@ -163,49 +211,69 @@ TREND_DAYS = 7  # 流行の特集を出しておく日数(調べた日から)
 _trend_lock = threading.Lock()
 _trend: dict = {"features": [], "at": None, "running": False, "error": None}
 
-TREND_PROMPT = """今日は {today} です。Google 検索で、日本で今(この1〜2週間)話題になっていて、フリマ(中古品の売り買い)で
-探す人が増えそうな「もの」の流行を調べてください。季節の行事(クリスマス・大掃除など)ではなく、検索で確かめられる流行にしてください。
-3つ選び、次の JSON だけを出力してください(前後に文章を書かない):
-{{"trends": [{{"title": "特集の名前(12字以内)", "lead": "なぜ今これが流行っているか(検索で確かめた事実だけ、50字以内)",
-  "words": ["商品名や説明に出てきそうな言葉を英語と日本語で 4〜8 個(例: \\"film camera\\", \\"フィルムカメラ\\")"]}}]}}
-キャラクターや作品の名前を言葉に入れてもよいですが、特集の名前は一般的な言い方にしてください。"""
+# 出力を JSON だけにすると、Gemini は検索はしても出典(grounding_chunks)を1つも返さなかった(2026-12-12、5回中5回)。
+# 文章で答えさせると出典と「どの文がどの出典に基づくか」(grounding_supports)が返った(2回中2回)。
+# Vertex の説明書にも、出典は回答の文と結び付けて返すもので、結び付かない回は返らないとある。だから決まった形の文章で答えさせて読み取る。
+TREND_PROMPT = """今日は {today} です。Google 検索で、日本でこの1〜2週間({month})に話題になっていて、
+フリマ(中古品の売り買い)で探す人が増えそうな「もの」の流行を調べてください。
+検索の言葉には「{month}」のように今の年月を入れ、{year}年より前の情報は使わないでください。
+季節の行事(クリスマス・大掃除など)そのものではなく、検索で確かめられる話題にしてください。
+3つ選び、次の形だけで書いてください(前置き・結び・太字は書かない):
+【1】名前: 特集の名前(12字以内の一般的な言い方)
+説明: なぜ今話題か。検索で確かめた事実だけを1〜2文で(フリマでの需要などの推測は書かない)
+言葉: その流行の品そのものが出品されたときに商品名や説明に出てきそうな言葉を英語と日本語で4〜8個、「、」で区切る
+(「ディズニー」「アニメ」「グッズ」のように、その流行と関係の無い品にも当たる広い言葉だけのものは入れない)
+【2】名前: …(同じ形で【3】まで)
+キャラクターや作品の名前を「言葉」に入れてもよいですが、「名前」は一般的な言い方にしてください。"""
+
+_BLOCK = re.compile(r"【\s*\d+\s*】")
+
+
+def _field(block: str, label: str) -> str:
+    m = re.search(rf"{label}\s*[::]\s*(.+)", block)
+    return re.sub(r"[*#]", "", m.group(1)).strip() if m else ""
 
 
 def _parse_trends(text: str) -> list[dict]:
-    m = re.search(r"\{.*\}", text or "", re.S)
-    if not m:
-        return []
-    try:
-        data = json.loads(m.group(0))
-    except ValueError:
-        return []
+    """決まった形の文章から、流行を最大3つ読む。block は、出典と文を結び付けるために元の文章のまま持つ。"""
     out = []
-    for t in (data.get("trends") or [])[:3]:
-        if not isinstance(t, dict):
-            continue
-        title, lead = str(t.get("title") or "").strip()[:20], str(t.get("lead") or "").strip()[:80]
-        words = [str(w).strip()[:30] for w in (t.get("words") or []) if str(w).strip()][:8]
+    for block in _BLOCK.split(text or "")[1:4]:
+        title, lead = _field(block, "名前")[:20], _field(block, "説明")[:120]
+        words = [w.strip()[:30] for w in re.split(r"[、,,]", _field(block, "言葉")) if w.strip()][:8]
         if title and words:
-            out.append({"title": title, "lead": lead, "words": words})
+            out.append({"title": title, "lead": lead, "words": words, "block": block})
     return out
 
 
-def _sources(response) -> list[dict]:
-    """Google 検索の根拠づけで Gemini が参照したページ(題名と URL)。"""
-    out, seen = [], set()
+def _chunks(response) -> list[dict]:
+    """Google 検索の根拠づけで Gemini が参照したページ(題名=サイト名と URL)。並びは grounding_supports の番号と同じ。"""
     for c in getattr(response, "candidates", None) or []:
         meta = getattr(c, "grounding_metadata", None)
+        out = []
         for ch in getattr(meta, "grounding_chunks", None) or []:
             web = getattr(ch, "web", None)
-            uri, title = getattr(web, "uri", None), getattr(web, "title", None)
-            if uri and uri not in seen:
-                seen.add(uri)
-                out.append({"title": title or uri, "uri": uri})
-    return out[:6]
+            out.append({"title": getattr(web, "title", None) or getattr(web, "domain", None) or "",
+                        "uri": getattr(web, "uri", None) or ""})
+        return out
+    return []
+
+
+def _supports(response) -> list[tuple[str, list[int]]]:
+    """(根拠のある文, その文の出典の番号の並び)。"""
+    out = []
+    for c in getattr(response, "candidates", None) or []:
+        meta = getattr(c, "grounding_metadata", None)
+        for sp in getattr(meta, "grounding_supports", None) or []:
+            text = getattr(getattr(sp, "segment", None), "text", None) or ""
+            idx = list(getattr(sp, "grounding_chunk_indices", None) or [])
+            if text.strip() and idx:
+                out.append((text.strip(), idx))
+        break
+    return out
 
 
 def _queries(response) -> list[str]:
-    """Gemini が実際に Google で検索した言葉。出典の URL が返らない回もあるので、検索した事実はこちらで示す。"""
+    """Gemini が実際に Google で検索した言葉。"""
     out: list[str] = []
     for c in getattr(response, "candidates", None) or []:
         meta = getattr(c, "grounding_metadata", None)
@@ -215,27 +283,63 @@ def _queries(response) -> list[str]:
     return out[:6]
 
 
+def _search_entry_html(response) -> str | None:
+    """Google の決まりで、根拠づけした回答には「検索の候補」(Gemini が返す HTML)を一緒に出す。"""
+    for c in getattr(response, "candidates", None) or []:
+        sep = getattr(getattr(c, "grounding_metadata", None), "search_entry_point", None)
+        html = getattr(sep, "rendered_content", None)
+        if html:
+            return html[:20000]
+    return None
+
+
+def _attach_sources(trends: list[dict], chunks: list[dict], supports: list[tuple[str, list[int]]]) -> None:
+    """流行ごとに、その説明の文を支える出典だけを付ける。出典が1つも無い流行は、説明の文(事実の言い切り)を消す。"""
+    for t in trends:
+        idx: list[int] = []
+        for text, ids in supports:
+            if text in t["block"] or (t["lead"] and text in t["lead"]):
+                idx += [i for i in ids if i not in idx]
+        t["sources"] = [chunks[i] for i in idx if 0 <= i < len(chunks) and chunks[i]["uri"]][:4]
+        # 説明の文は、出典に結び付いた文だけを残す(「フリマでも需要が高まっています」のような推測の文は落とす)
+        t["lead"] = "".join(x for x in _sentences(t["lead"]) if _supported(x, supports)) if t["sources"] else ""
+
+
+def _sentences(text: str) -> list[str]:
+    return [x for x in re.findall(r"[^。!?!?]+[。!?!?]?", text or "") if x.strip()]
+
+
+def _supported(sentence: str, supports: list[tuple[str, list[int]]]) -> bool:
+    core = sentence.strip().rstrip("。!?!?")
+    return bool(core) and any(core in text or text.rstrip("。!?!?") in core for text, _ in supports)
+
+
 def research_trends(now: datetime | None = None) -> list[dict]:
-    """Gemini に Google 検索で流行を調べさせ、期間限定の特集にする。失敗・出典なしなら空のリスト。"""
+    """Gemini に Google 検索で流行を調べさせ、期間限定の特集にする。失敗・検索の記録なしなら空のリスト。"""
     from app.services import ai
     client = ai._gemini()
     if client is None:
         return []
     from google.genai import types
     now = now or datetime.now(JST)
+    prompt = TREND_PROMPT.format(today=now.strftime("%Y年%m月%d日"), month=now.strftime("%Y年%m月"), year=now.year)
+    # temperature 1.0:Google が根拠づけで勧める値(2026-12-12 の試しでは 0.3 でも出典は返った)
     r = client.models.generate_content(
-        model=settings.gemini_model, contents=TREND_PROMPT.format(today=now.strftime("%Y年%m月%d日")),
-        config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.3))
-    trends, sources, queries = _parse_trends(getattr(r, "text", "") or ""), _sources(r), _queries(r)
-    if not sources and not queries:  # 出典も検索の記録も無い = 検索で確かめていない。根拠の無い特集は出さない
+        model=settings.gemini_model, contents=prompt,
+        config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=1.0))
+    trends, queries = _parse_trends(getattr(r, "text", "") or ""), _queries(r)
+    if not queries:  # 検索の記録が無い = 検索で確かめていない。特集は出さない
         log.warning("trend research returned no grounding; skip")
         return []
+    _attach_sources(trends, _chunks(r), _supports(r))
+    entry = _search_entry_html(r)
     start = now.date()
     end = start + timedelta(days=TREND_DAYS - 1)  # ends_on はその日をふくむので、7 日間 = 調べた日 + 6 日
     return [{"id": f"trend-{start.strftime('%Y%m%d')}-{i}", "kind": "trend", "title": t["title"], "lead": t["lead"],
              "starts_on": start.isoformat(), "ends_on": end.isoformat(), "words": t["words"],
-             "basis": "AI(Gemini)が Google 検索で調べた流行", "sources": sources, "queries": queries,
-             "researched_at": now.isoformat(timespec="minutes")} for i, t in enumerate(trends)]
+             "basis": "AI(Gemini)が Google 検索で調べた流行", "sources": t["sources"], "queries": queries,
+             "search_entry_html": entry, "researched_at": now.isoformat(timespec="minutes")}
+            for i, t in enumerate(trends)]
 
 
 def _refresh_job() -> None:

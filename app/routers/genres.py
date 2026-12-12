@@ -53,8 +53,9 @@ def list_genres(db: Session = Depends(get_db)):
         for slug in cls:
             counts[slug] += 1
     limited, trend_status = G.limited_features()
-    for f in limited:
-        f["count"] = sum(1 for _, t, d, _c in rows if G.matches_words(t, d, f["words"]))
+    # 一覧には「検索の候補」の HTML を入れない(大きいので、特集のページだけで返す)。覚えてある特集は書き換えずに写しを作る
+    limited = [{**{k: v for k, v in f.items() if k != "search_entry_html"},
+                "count": sum(1 for _, t, d, _c in rows if G.matches_words(t, d, f["words"]))} for f in limited]
     return {"genres": [{"slug": s, "count": counts[s]} for s in G.GENRE_SLUGS], "limited": limited,
             "trend_status": trend_status}
 
