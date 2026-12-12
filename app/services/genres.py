@@ -158,6 +158,7 @@ def active_seasons(today: date) -> list[dict]:
 
 # ---------- 流行の特集(Gemini + Google 検索) ----------
 TREND_TTL = timedelta(hours=12)
+TREND_RETRY_AFTER = timedelta(minutes=30)  # 調べられなかった(失敗・根拠なし)ときは、早めにもう一度調べる
 TREND_DAYS = 7  # 流行の特集を出しておく日数(調べた日から)
 _trend_lock = threading.Lock()
 _trend: dict = {"features": [], "at": None, "running": False, "error": None}
@@ -229,7 +230,8 @@ def research_trends(now: datetime | None = None) -> list[dict]:
     if not sources and not queries:  # 出典も検索の記録も無い = 検索で確かめていない。根拠の無い特集は出さない
         log.warning("trend research returned no grounding; skip")
         return []
-    start, end = now.date(), now.date() + timedelta(days=TREND_DAYS)
+    start = now.date()
+    end = start + timedelta(days=TREND_DAYS - 1)  # ends_on はその日をふくむので、7 日間 = 調べた日 + 6 日
     return [{"id": f"trend-{start.strftime('%Y%m%d')}-{i}", "kind": "trend", "title": t["title"], "lead": t["lead"],
              "starts_on": start.isoformat(), "ends_on": end.isoformat(), "words": t["words"],
              "basis": "AI(Gemini)が Google 検索で調べた流行", "sources": sources, "queries": queries,
@@ -258,7 +260,8 @@ def trend_features(now: datetime | None = None, wait: float = 0.0) -> tuple[list
     if not ai._configured():
         return [], "unavailable"
     with _trend_lock:
-        stale = _trend["at"] is None or now - _trend["at"] > TREND_TTL
+        ttl = TREND_RETRY_AFTER if _trend["error"] else TREND_TTL
+        stale = _trend["at"] is None or now - _trend["at"] > ttl
         start = stale and not _trend["running"]
         if start:
             _trend["running"] = True

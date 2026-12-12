@@ -79,3 +79,16 @@ def test_genres_api(client, users):
         r = client.get("/features/season-osouji/items").json()
         assert r["total"] >= 1 and r["feature"]["ends_on"].endswith("-12-31")
     assert client.get("/features/season-nope/items").status_code == 404
+
+
+def test_trend_lasts_seven_days_including_today(monkeypatch):
+    """調べた日をふくめて 7 日(12/12 に調べたら 12/18 まで)。Gemini の応答は作り物に差し替える。"""
+    from app.services import ai
+    web = SimpleNamespace(uri="https://example.com/a", title="例")
+    resp = SimpleNamespace(text='{"trends": [{"title": "t", "lead": "l", "words": ["x"]}]}',
+                           candidates=[SimpleNamespace(grounding_metadata=SimpleNamespace(grounding_chunks=[SimpleNamespace(web=web)],
+                                                                                         web_search_queries=["q"]))])
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **kw: resp))
+    monkeypatch.setattr(ai, "_gemini", lambda: client)
+    f = G.research_trends(datetime(2026, 12, 12, 10, tzinfo=G.JST))
+    assert (f[0]["starts_on"], f[0]["ends_on"]) == ("2026-12-12", "2026-12-18") and f[0]["queries"] == ["q"]
