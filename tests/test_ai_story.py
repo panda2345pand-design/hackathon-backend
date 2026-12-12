@@ -151,19 +151,19 @@ def test_guard_drops_hype_and_duplicates():
 
 def test_all_dropped_falls_back(monkeypatch):
     _fake(monkeypatch, {"sentences": [{"text": "大人気の極上カメラです。", "from": ["why"]},
-                                      {"text": "5年使ったそうです。", "from": ["use"]}], "follow_up": "どこで撮りましたか?"})
+                                      {"text": "5年使ったそうです。", "from": ["use"]}], "follow_up": "「旅行」ではどこで撮りましたか?"})
     out = _build()
     assert out["source"] == "fallback" and out["dropped"] == 2
-    assert out["follow_ups"] == [{"text": "どこで撮りましたか?", "source": "gemini"}]  # 質問は文とは別に検査して使う
+    assert out["follow_ups"] == [{"text": "「旅行」ではどこで撮りましたか?", "source": "gemini"}]  # 質問は文とは別に検査して使う
     assert out["sentences"][0]["text"].startswith("入手のきっかけ:")
 
 
 def test_gemini_reply_shape(monkeypatch):
     prompts = _fake(monkeypatch, {"sentences": GOOD + [{"text": "大人気です。", "from": ["why"]}],
-                                  "follow_up": "旅行ではどんな場所を撮りましたか?"})
+                                  "follow_up": "「旅行」ではどんな場所を撮りましたか?"})
     out = _build()
-    assert out == {"sentences": GOOD, "story": "".join(s["text"] for s in GOOD), "follow_up": {"text": "旅行ではどんな場所を撮りましたか?"},
-                   "follow_ups": [{"text": "旅行ではどんな場所を撮りましたか?", "source": "gemini"}],
+    assert out == {"sentences": GOOD, "story": "".join(s["text"] for s in GOOD), "follow_up": {"text": "「旅行」ではどんな場所を撮りましたか?"},
+                   "follow_ups": [{"text": "「旅行」ではどんな場所を撮りましたか?", "source": "gemini"}],
                    "dropped": 1, "excluded_money": False, "excluded_contact": False, "source": "gemini"}
     prompt = prompts[0][0]
     assert "[weak] 質問: 使ってわかった気になる点・弱点はありますか? 答え: 露出計" in prompt and "目立った傷や汚れなし" in prompt
@@ -198,14 +198,17 @@ def test_story_is_at_most_400_chars_and_keeps_weak(monkeypatch):
 # ---------- 追加の質問 ----------
 def test_follow_up_rules():
     answers = _masked()
-    assert ai_story.valid_follow_up("旅行ではどんな場所を撮りましたか?", answers) == "旅行ではどんな場所を撮りましたか?"
-    assert ai_story.valid_follow_up("どこで撮ったのですか", answers) == "どこで撮ったのですか"
-    assert ai_story.valid_follow_up({"text": "付属品はありますか？"}, answers) == "付属品はありますか？"
-    for bad in ("いくらで買いましたか?", "最低価格はありますか?", "LINE を教えてもらえますか?", "撮った場所を教えてください。", "", None, 3,
-                "あ" * 60 + "?"):
+    assert ai_story.valid_follow_up("「旅行」ではどんな場所を撮りましたか?", answers) == "「旅行」ではどんな場所を撮りましたか?"
+    assert ai_story.valid_follow_up("「学園祭」で何を撮ったのですか", answers) == "「学園祭」で何を撮ったのですか"
+    assert ai_story.valid_follow_up({"text": "「先輩」から付属品ももらいましたか？"}, answers) == "「先輩」から付属品ももらいましたか？"
+    for bad in ("「旅行」ではいくらで買いましたか?", "「旅行」の最低価格はありますか?", "「旅行」の LINE を教えてもらえますか?",
+                "「旅行」で撮った場所を教えてください。", "", None, 3, "「旅行」" + "あ" * 60 + "?",
+                "「先輩」への希望額を教えていただけますか?",  # 別製品レビュー 1
+                "大学では何に使いましたか?",                  # 引用が無い(答えに無い場面を前提にしうる。別製品レビュー 2)
+                "「京都」ではどこを撮りましたか?"):          # 引いた言葉が答えに無い
         assert ai_story.valid_follow_up(bad, answers) is None, bad
     with_extra = _masked(ANSWERS + [{"id": "extra", "text": "海と山"}])
-    assert ai_story.valid_follow_up("旅行ではどんな場所を撮りましたか?", with_extra) is None  # 追加の質問は 1 回だけ
+    assert ai_story.valid_follow_up("「旅行」ではどんな場所を撮りましたか?", with_extra) is None  # 追加の質問は 1 回だけ
 
 
 def test_extra_question_goes_into_prompt(monkeypatch):
@@ -249,10 +252,10 @@ def test_api_fallback_shape(client, users):
 
 
 def test_api_gemini_shape(client, users, monkeypatch):
-    _fake(monkeypatch, {"sentences": GOOD, "follow_up": "旅行ではどんな場所を撮りましたか?"})
+    _fake(monkeypatch, {"sentences": GOOD, "follow_up": "「旅行」ではどんな場所を撮りましたか?"})
     body = _post(client, {k: v for k, v in BODY.items() if k != "extra_question"}, users["alice"]).json()
     assert body["source"] == "gemini" and body["sentences"] == GOOD
-    assert body["follow_up"] == {"text": "旅行ではどんな場所を撮りましたか?"}
+    assert body["follow_up"] == {"text": "「旅行」ではどんな場所を撮りましたか?"}
     body = _post(client, {**BODY, "answers": ANSWERS + [{"id": "extra", "text": "海と山"}], "extra_question": "どこを撮りましたか?"},
                  users["alice"]).json()
     assert body["follow_up"] is None and body["follow_ups"] == []
@@ -274,7 +277,7 @@ def test_two_gemini_follow_ups_and_quoted_words_must_be_in_answers(monkeypatch):
         "「京都」ではどこを撮りましたか?",       # 答えに無い言葉を引いている → 捨てる
         "いくらで買いましたか?",                 # 値段 → 捨てる
         "「シャッター音」のほかに好きな所は?",
-        "3つ目の質問ですか?",                    # 2 個まで
+        "「旅行」は 3 つ目の質問ですか?",          # 2 個まで
     ]})
     out = _build()
     assert out["follow_ups"] == [{"text": "「学園祭」ではどんなものを撮りましたか?", "source": "gemini"},

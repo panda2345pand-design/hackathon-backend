@@ -15,7 +15,7 @@
 - Gemini が使えない・12 秒で返らない・形が違う・検査で文が全部落ちたときは、答えを「label:答え」で並べるだけ(source="fallback")。
   AI が書いたようには見せない。
 - 深掘りの質問(follow_ups、1〜2 個):Gemini が答えの中の具体的な言葉を拾って、品の種類(参考書・服・家電など)に合わせて作る。
-  「」で引いた言葉が答えに無い質問・値段や連絡先を聞く質問は捨てる。Gemini が使えない・12 秒で返らない・使える質問が無いときは、
+  答えの言葉を「」で引いていない質問・引いた言葉が答えに無い質問・値段や連絡先を聞く質問は捨てる。Gemini が使えない・12 秒で返らない・使える質問が無いときは、
   品の種類ごとの決まった質問(DEEP_DIVE_TEMPLATES)を出す(source="template")。深掘りに答えたあとは、もう出さない。
 - ログには答えの中身を出さない(件数と所要時間だけ)。
 """
@@ -127,8 +127,9 @@ _MONEY = re.compile(
 _MONEY_WORDS = ("円", "値段", "価格", "金額", "値下げ", "割引", "相場")
 _HYPE_WORDS = ("大人気", "人気", "極上", "最高", "激レア", "レア", "希少", "入手困難", "プレミア", "新品同様", "限定", "超美品",
                "お買い得", "お得", "おすすめ")
+# 「額」「値」は希望額・売値・値引き・定価の値 などをまとめて弾く(安全な側。別製品レビュー 1)
 _FOLLOW_UP_NG = ("値段", "価格", "金額", "円", "いくら", "最低", "値下げ", "予算", "住所", "本名", "氏名", "電話", "メール", "line",
-                 "連絡先")
+                 "連絡先", "額", "値", "定価", "相場", "送料", "支払", "振込")
 # 答えに無い断定(状態・付属品・来歴・保証・動作)。文にどれかの語があれば、同じ組の語が根拠の答えにあるときだけ通す。
 # 数字・英字・カタカナの検査では、漢字とひらがなだけの作り足し(「傷なし」「箱と説明書が付属」「祖父の形見」)を捕まえられない
 CLAIM_GROUPS = {
@@ -326,7 +327,7 @@ _QUOTED = re.compile(r"「([^」]{1,30})」")
 
 def valid_follow_up(value, answers: dict[str, str]) -> str | None:
     """深掘りの質問を 1 つ検査する。使えなければ None。深掘りにもう答えていれば必ず None(深掘りは 1 回だけ)。
-    「」で引いた言葉は答えにあるものだけ(答えに無い言葉を引くと、出品者が言っていないことを言ったように見える)。"""
+    答えの言葉を「」で引いた質問だけを使い、引いた言葉は答えにあるものだけ(答えに無い言葉を引くと、出品者が言っていないことを言ったように見える)。"""
     if any(i in answers for i in EXTRA_IDS):
         return None
     if isinstance(value, dict):
@@ -340,8 +341,11 @@ def valid_follow_up(value, answers: dict[str, str]) -> str | None:
         return None
     if any(w in q.lower() for w in _FOLLOW_UP_NG) or _has_money(q) or _has_contact(q):
         return None
+    # 答えの言葉を「」で 1 つ以上引いていて、引いた言葉がどれも答えにあること。
+    # 引用の無い質問は、答えに無い場面を前提にしうる(「大学では何に使いましたか?」。別製品レビュー 2)ので使わない
+    quoted = _QUOTED.findall(q)
     source = _nfkc("\n".join(answers.values()))
-    if any(_nfkc(w) not in source for w in _QUOTED.findall(q)):
+    if not quoted or any(_nfkc(w) not in source for w in quoted):
         return None
     return value.strip()
 
