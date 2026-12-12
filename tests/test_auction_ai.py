@@ -217,3 +217,13 @@ def test_new_persona_and_strategy_combine_in_fallback_lines():
     assert lines["b1"].startswith("攻めきった!") and lines["b1"].removeprefix("攻めきった!") in auction_ai.DROP_LINES["kyoto"]
     assert lines["b2"] == "静かに、いただきます。" + auction_ai.SOLD_LINES["neko"]
     assert lines["b3"] in auction_ai.DROP_LINES["samurai"]  # ふつうは前置きなし
+
+
+def test_fallback_sold_lines_never_hint_the_winner_limit():
+    """定型文の落札のひとことも、Gemini の返事と同じ検査(落札した人がもっと出せた・予算と読める言い方)を通る。
+    10 種のキャラ × 3 種の戦略の前置きを総当たりで見る(執事の「ご予算の範囲にて」がこの検査に掛かっていた。Codex のレビュー)。"""
+    for persona in auction_ai.PERSONAS:
+        for strategy in auction_ai.STRATEGIES:
+            line = auction_ai.STRATEGY_SOLD_PREFIX[strategy] + auction_ai.SOLD_LINES[persona]
+            assert not auction_ai._hints_winner_limit(line, up_to=True), (persona, strategy, line)
+            assert not auction_ai._has_ng(line), (persona, strategy, line)
