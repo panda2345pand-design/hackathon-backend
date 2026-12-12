@@ -11,7 +11,7 @@ from app.config import settings
 from app.db import engine
 from app.db_migrate import run_migrations
 from app.errors import AppError
-from app.routers import ai, auctions, clerk, health, images, items, realtime, users
+from app.routers import ai, auctions, clerk, genres, health, images, items, realtime, users
 from app.services import ai as ai_service
 
 # app.* の INFO ログ(ウォームアップにかかった秒数など)を Cloud Run のログに出す。
@@ -54,6 +54,7 @@ async def app_error_handler(_: Request, e: AppError):
 
 for r in (
     health.router, users.router, items.router, images.router, ai.router, realtime.router, auctions.router, clerk.router,
+    genres.router,
 ):
     app.include_router(r)
 
