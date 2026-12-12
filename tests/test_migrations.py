@@ -10,7 +10,7 @@ from app.config import settings
 from app.db import Base
 from app.db_migrate import BASELINE_TABLES, ROOT, _config, run_migrations
 
-HEAD = "0003"  # いちばん新しいマイグレーション。足したらここも変える
+HEAD = "0004"  # いちばん新しいマイグレーション。足したらここも変える
 NEW_TABLES_0002 = {"images", "negotiations", "notifications"}
 NEW_TABLES_0003 = {"auctions", "auction_bids"}
 

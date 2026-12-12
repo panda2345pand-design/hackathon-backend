@@ -12,7 +12,7 @@
 そうすると「勝者の上限 ≥ 切り上げた額」がいつも成り立ち、min(勝者の上限, …) は実際には効かない(念のための安全柵)。
 
 秘密:勝者の上限(cap)は返り値のどこにも入れない。負けた人の上限は、時計がそこで降りた価格として見える(競りの性質上、隠せない)。
-キャラ(persona)は金額の計算に使わない(せりふの口調にだけ使う)。
+キャラ(persona)と戦略(strategy)は金額の計算に使わない(せりふの口調と演出にだけ使う)。
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,6 +34,7 @@ class Bid:
     persona: str
     cap: int
     created_at: datetime | int  # 同額のときの順番(早い人が勝つ)。テストでは整数でもよい
+    strategy: str = "normal"  # 攻め・ふつう・控えめ。せりふの演出だけ(price_for・run の金額と勝ち負けには使わない)
 
 
 def ceil100(x: int) -> int:
@@ -118,3 +119,67 @@ def utility(true_cap: int, me: str, bids: list[Bid], start_price: int, reserve_p
     """自分の得 = 本当の上限 − 支払額(勝ったとき)。負けたら 0。耐戦略性の総当たりで使う。"""
     winner, price, _ = price_for(bids, start_price, reserve_price)
     return true_cap - price if winner and winner.bid_id == me else 0
+
+
+# ---------- 終わったあとの「もし上限を別の額にしていたら」 ----------
+WIN, LOSE, TIE, UNKNOWN = "win", "lose", "tie", "unknown"
+
+
+def what_if_row(x: int, my_cap: int, won: bool, final_price: int | None, second_highest_cap: int | None) -> dict:
+    """上限を x にしていたらどうなっていたか(1 行)。
+
+    引数は、本人がもう知っている値だけ:自分の上限・勝ったか・落札額・2番目に高い上限(結果に出ている値)。
+    勝った人の上限と最低落札価格は受け取らない。だから、この行からそれらは推測できない(漏れようがない形にしてある)。
+    その代わり、それらしだいで決まる場合は「分からない」(unknown)と正直に言う。
+    自分の上限そのもの(と、勝った人はそれより上・負けた人はそれより下)は、実際の結果と同じ。
+    - 勝った人:x > 落札額 なら勝ちで、払う額は今と同じ落札額(払う額は 2 番目の上限と最低落札価格で決まり、自分の上限では変わらない)。
+      x < 落札額 なら負け。x = 落札額 は、2番目の上限と同額なら同額勝負(先に入れた人が勝ち)、そうでなければ勝ち。
+    - 負けた人(だれかが落札):x < 落札額 なら負け(勝った人の上限は落札額以上)。x ≥ 落札額 は、勝った人の上限(非公開)しだい。
+      勝てていても、払う額は落札額以上・x 以下(勝った人の上限で決まる)。
+    - 不成立:x ≤ 自分の上限 なら同じく不成立。それより上は、最低落札価格(非公開)しだい。
+    上限はどれも 100 円単位(app/schemas/auction.py)なので、x も 100 円単位で渡す。"""
+    mine = x == my_cap
+    if final_price is None:  # 不成立
+        if x <= my_cap:
+            return {"cap": x, "kind": LOSE, "pay": None, "pay_max": None, "is_mine": mine}
+        return {"cap": x, "kind": UNKNOWN, "pay": None, "pay_max": None, "is_mine": mine}
+    if won:
+        if x > final_price or x >= my_cap:  # 自分の上限以上なら、実際と同じく勝ち
+            return {"cap": x, "kind": WIN, "pay": final_price, "pay_max": None, "is_mine": mine}
+        if x == final_price:
+            kind = TIE if second_highest_cap == final_price else WIN
+            return {"cap": x, "kind": kind, "pay": final_price, "pay_max": None, "is_mine": mine}
+        return {"cap": x, "kind": LOSE, "pay": None, "pay_max": None, "is_mine": mine}
+    if x < final_price or x <= my_cap:  # 自分の上限以下なら、実際と同じく負け
+        return {"cap": x, "kind": LOSE, "pay": None, "pay_max": None, "is_mine": mine}
+    return {"cap": x, "kind": UNKNOWN, "pay": final_price, "pay_max": x, "is_mine": mine}
+
+
+def _below(v: int) -> int:
+    """v より安い例の額(およそ 2 割引・100 円単位)。"""
+    lower = ceil100(int(v * 0.8))
+    return max(CAP_STEP, lower if lower < v else v - CAP_STEP)
+
+
+def what_if_amounts(my_cap: int, final_price: int | None) -> list[int]:
+    """結果の画面に並べる例の額(3〜4 個・100 円単位・安い順)。自分の上限は必ず入れる。
+    落札があれば落札額ちょうどの行も入れる(勝った人には「ここより上なら、いくら上げても払う額は同じ」、
+    負けた人には「勝てていたとしても、払う額はここから上」が分かるように)。どれも本人が知っている額から作る。"""
+    top = max(my_cap, final_price or 0)
+    higher = max(ceil100(int(top * 1.3)), top + CAP_STEP)
+    values = {my_cap, higher}
+    if final_price is not None:
+        values |= {final_price, _below(min(my_cap, final_price))}
+    else:
+        values.add(_below(my_cap))
+    return sorted(v for v in values if CAP_STEP <= v <= CAP_MAX)
+
+
+CAP_STEP, CAP_MAX = 100, 9_999_900
+
+
+def what_if(my_cap: int, won: bool, final_price: int | None, second_highest_cap: int | None) -> dict:
+    """締めたあと本人にだけ返す「もし上限を別の額にしていたら」(MeOut.what_if)。"""
+    rows = [what_if_row(x, my_cap, won, final_price, second_highest_cap)
+            for x in what_if_amounts(my_cap, final_price)]
+    return {"my_cap": my_cap, "won": won, "sold": final_price is not None, "final_price": final_price, "rows": rows}

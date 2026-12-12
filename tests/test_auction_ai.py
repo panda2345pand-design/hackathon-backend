@@ -166,3 +166,19 @@ def test_numbers_in_the_title_are_allowed_in_commentary(monkeypatch):
     _, _, source = auction_ai.generate_auction_lines("Nikon D5300", r["events"], r["outcome"], r["final_price"],
                                                      r["winner_nickname"], r["winner_persona"])
     assert source == "fallback"
+
+
+def test_strategy_goes_to_gemini_as_tone_only(monkeypatch):
+    """戦略は Gemini への材料(口調・演出)として渡る。金額の材料(勝者の上限・最低落札価格)はやはり渡さない。"""
+    prompts = []
+    r = _result()
+    monkeypatch.setattr(auction_ai, "_ask_json", lambda prompt, give_up=None: prompts.append(prompt))
+    events, _, source = auction_ai.generate_auction_lines(
+        "カメラ", r["events"], r["outcome"], r["final_price"], r["winner_nickname"], r["winner_persona"],
+        strategies={"b1": "aggressive", "b3": "cautious"})
+    assert source == "fallback"  # Gemini が返さなければ定型文
+    assert auction_ai.STRATEGY_LABELS["aggressive"] in prompts[0] and auction_ai.STRATEGY_LABELS["cautious"] in prompts[0]
+    assert "8700" not in prompts[0] and "3700" not in prompts[0]
+    lines = {e["bid_id"]: e["line"] for e in events if e["kind"] in ("drop", "sold")}
+    assert lines["b1"].startswith("攻めきった!") and lines["b3"].startswith("手の内はここまで。")
+    assert not lines["b2"].startswith(("攻めきった", "手の内", "狙いどおり", "静かに"))  # 選ばなければふつう(前置きなし)

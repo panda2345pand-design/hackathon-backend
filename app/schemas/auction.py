@@ -26,6 +26,8 @@ class BidIn(BaseModel):
     # 「上限を偽っても得をしない」が端数でも崩れない(app/services/auction_rule.py の説明)
     cap: int = Field(ge=100, le=9_999_900, multiple_of=100)
     persona: str = Field(default="standard", max_length=20)  # 10 種(services/auction_ai.PERSONAS)以外は standard にする
+    # 戦略(aggressive / normal / cautious)。せりふの口調と演出だけ。3 種以外・未指定は normal(ふつう)にする
+    strategy: str = Field(default="normal", max_length=20)
     note: str = Field(default="", max_length=60)
     guest_token: str | None = Field(default=None, max_length=100)
 
@@ -121,8 +123,29 @@ class BidOut(BaseModel):
     guest_token: str
     nickname: str
     persona: str
+    strategy: str
     cap: int
     updated: bool
+
+
+class WhatIfRowOut(BaseModel):
+    """「もし上限を cap にしていたら」の 1 行。kind = win(勝ち・pay を払う)/ lose(負け・払いなし)/
+    tie(同額。先に入れた人が勝ち)/ unknown(勝った人の上限・最低落札価格しだいで、本人には分からない。勝てたら pay〜pay_max を払う)"""
+    cap: int
+    kind: Literal["win", "lose", "tie", "unknown"]
+    pay: int | None
+    pay_max: int | None
+    is_mine: bool
+
+
+class WhatIfOut(BaseModel):
+    """締めたあと、本人にだけ返す「もし上限を別の額にしていたら」。本人がもう知っている値(自分の上限・落札額・勝ち負け)だけから作る
+    (ほかの人の上限・最低落札価格は使わない。app/services/auction_rule.py の what_if)。"""
+    my_cap: int
+    won: bool
+    sold: bool
+    final_price: int | None
+    rows: list[WhatIfRowOut]
 
 
 class MeOut(BaseModel):
@@ -130,6 +153,7 @@ class MeOut(BaseModel):
     bid_id: str | None = None
     nickname: str | None = None
     persona: str | None = None
+    strategy: str | None = None
     my_cap: int | None = None
     status: str
     won: bool = False
@@ -138,3 +162,4 @@ class MeOut(BaseModel):
     dropped_at_price: int | None = None
     can_purchase: bool = False
     item_id: str | None = None
+    what_if: WhatIfOut | None = None

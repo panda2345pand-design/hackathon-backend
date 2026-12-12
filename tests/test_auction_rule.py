@@ -186,3 +186,13 @@ def test_persona_mix_does_not_change_money():
         key = (r["winner_bid_id"], r["final_price"], [(e["kind"], e["bid_id"], e["price"], e["at_ms"]) for e in r["events"]])
         base = base or key
         assert key == base
+
+
+def test_strategy_does_not_change_money():
+    """戦略(攻め・ふつう・控えめ)も金額に関係しない(同じ上限ならどの戦略でも結果は同じ)。せりふの演出だけ。"""
+    def sbid(i, cap, strategy):
+        return R.Bid(bid_id=f"b{i}", nickname=f"人{i}", persona="standard", cap=cap, created_at=i, strategy=strategy)
+    base = R.run([sbid(1, 5000, "normal"), sbid(2, 7000, "normal")], 3000, 4000)
+    for s1, s2 in itertools.product(("aggressive", "normal", "cautious"), repeat=2):
+        r = R.run([sbid(1, 5000, s1), sbid(2, 7000, s2)], 3000, 4000)
+        assert (r["winner_bid_id"], r["final_price"], r["events"]) == (base["winner_bid_id"], base["final_price"], base["events"])

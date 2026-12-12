@@ -40,6 +40,19 @@ PERSONA_LABELS = {"standard": "標準(丁寧なフリマの口調)", "osaka": "�
                   "samurai": "義理堅い武士(語尾は「〜でござる」)", "gyaru": "元気なギャル(明るい若者言葉)",
                   "analyst": "冷静なアナリスト(淡々と。相場・市場データなど、ここに無い根拠は持ち出さない)", "neko": "のんびり猫(語尾に「にゃ」)"}
 
+# 戦略(攻め・ふつう・控えめ)。キャラ(PERSONAS)とは別の項目で、せりふの演出だけを変える(金額・勝ち負けには使わない)。
+# キャラ = だれの声か(口調)、戦略 = どう振る舞うか(強気に出るか、手の内を隠すか)。組み合わせて使う
+STRATEGIES = ("aggressive", "normal", "cautious")
+DEFAULT_STRATEGY = "normal"
+STRATEGY_LABELS = {
+    "aggressive": "攻め(序盤から強気。勝ちに行く宣言や、威勢のいい言い回し)",
+    "normal": "ふつう(自然体)",
+    "cautious": "控えめ(手の内を見せない。含みを持たせた、静かな言い回し)",
+}
+# 定型文のとき、キャラのせりふの前に付けるひとこと(キャラの口調を消さないよう、短い前置きだけにする)
+STRATEGY_DROP_PREFIX = {"aggressive": "攻めきった!", "normal": "", "cautious": "手の内はここまで。"}
+STRATEGY_SOLD_PREFIX = {"aggressive": "狙いどおり!", "normal": "", "cautious": "静かに、いただきます。"}
+
 # キャラ別の定型文(Gemini が使えないとき・弾いたとき)。番号で回して、同じキャラが並んでも少し変える
 DROP_LINES = {
     "standard": ["ここまでにします。良い方に渡りますように。", "残念ですが、ここで降ります。", "予算を超えました。ありがとうございました。"],
@@ -71,6 +84,10 @@ NO_SALE_LINE = "最低落札価格に届かず、今回は不成立です。"
 
 def persona_or_standard(persona: str | None) -> str:
     return persona if persona in PERSONAS else "standard"
+
+
+def strategy_or_normal(strategy: str | None) -> str:
+    return strategy if strategy in STRATEGIES else DEFAULT_STRATEGY
 
 
 def _yen(n: int | None) -> str:
@@ -141,19 +158,22 @@ def how_price_was_set(final_price: int | None, second_highest_cap: int | None, t
 
 def _fallback_lines(events: list[dict], outcome: str, final_price: int | None, title: str,
                     winner_nickname: str | None, second_highest_cap: int | None = None,
-                    total_bidders: int | None = None) -> tuple[list[dict], list[str]]:
+                    total_bidders: int | None = None,
+                    strategies: dict[str, str] | None = None) -> tuple[list[dict], list[str]]:
+    strategies = strategies or {}
+    strategy_of = lambda e: strategy_or_normal(strategies.get(e.get("bid_id")))  # noqa: E731
     seen: dict[str, int] = {}
     out = []
     for e in events:
         line = e.get("line")
         if e["kind"] == "drop":
             p = persona_or_standard(e.get("persona"))
-            line = DROP_LINES[p][seen.get(p, 0) % len(DROP_LINES[p])]
+            line = STRATEGY_DROP_PREFIX[strategy_of(e)] + DROP_LINES[p][seen.get(p, 0) % len(DROP_LINES[p])]
             seen[p] = seen.get(p, 0) + 1
         elif e["kind"] == "final_duel":
             line = FINAL_DUEL_LINE
         elif e["kind"] == "sold":
-            line = SOLD_LINES[persona_or_standard(e.get("persona"))]
+            line = STRATEGY_SOLD_PREFIX[strategy_of(e)] + SOLD_LINES[persona_or_standard(e.get("persona"))]
         elif e["kind"] == "no_sale":
             line = NO_SALE_LINE
         out.append({**e, "line": line})
@@ -168,31 +188,36 @@ def _fallback_lines(events: list[dict], outcome: str, final_price: int | None, t
 
 def fallback_auction_lines(title: str, events: list[dict], outcome: str, final_price: int | None,
                            winner_nickname: str | None, second_highest_cap: int | None = None,
-                           total_bidders: int | None = None) -> tuple[list[dict], list[str], str]:
+                           total_bidders: int | None = None,
+                           strategies: dict[str, str] | None = None) -> tuple[list[dict], list[str], str]:
     """Gemini を呼ばずに定型文だけで埋める(closing のまま止まった部屋を引き取るとき。すぐ締めたいので待たない)。"""
-    out, commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname, second_highest_cap, total_bidders)
+    out, commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname, second_highest_cap, total_bidders,
+                                      strategies)
     return out, commentary, "fallback"
 
 
-def _speaker(e: dict, notes: dict) -> str:
+def _speaker(e: dict, notes: dict, strategies: dict | None = None) -> str:
     """場面 1 つを JSON の 1 行にする(ひとことに引用符が入っていても壊れないよう json.dumps で作る)。"""
     return json.dumps({"i": e["_i"], "kind": e["kind"], "nickname": e.get("nickname"),
-                       "character": PERSONA_LABELS[persona_or_standard(e.get("persona"))], "price": e["price"],
-                       "note": (notes.get(e.get("bid_id")) or "")[:60]}, ensure_ascii=False)
+                       "character": PERSONA_LABELS[persona_or_standard(e.get("persona"))],
+                       "strategy": STRATEGY_LABELS[strategy_or_normal((strategies or {}).get(e.get("bid_id")))],
+                       "price": e["price"], "note": (notes.get(e.get("bid_id")) or "")[:60]}, ensure_ascii=False)
 
 
 def generate_auction_lines(title: str, events: list[dict], outcome: str, final_price: int | None,
                            winner_nickname: str | None, winner_persona: str | None,
                            notes: dict[str, str] | None = None, second_highest_cap: int | None = None,
-                           total_bidders: int | None = None) -> tuple[list[dict], list[str], str]:
+                           total_bidders: int | None = None,
+                           strategies: dict[str, str] | None = None) -> tuple[list[dict], list[str], str]:
     """各イベントにせりふ(line)を入れ、実況 2 行を作る。返り値は (events, commentary, "gemini" | "fallback")。
 
     notes = {bid_id: 参加者のひとこと}(キャラに合わせたせりふの材料。金額の計算には関係ない)。
+    strategies = {bid_id: 戦略}(攻め・ふつう・控えめ。せりふの演出だけ。金額の計算には関係ない)。
     Gemini の返事は全部確かめ、1 つでもだめなら全部を定型文にする(半分だけ Gemini、は口調が混ざって不自然なため)。
     """
-    notes = notes or {}
+    notes, strategies = notes or {}, strategies or {}
     fallback_events, fallback_commentary = _fallback_lines(events, outcome, final_price, title, winner_nickname,
-                                                           second_highest_cap, total_bidders)
+                                                           second_highest_cap, total_bidders, strategies)
     speaking = [{**e, "_i": i} for i, e in enumerate(events) if e["kind"] in ("drop", "sold")]
     if not speaking:
         return _formatted(fallback_events, fallback_commentary, "fallback")
@@ -202,13 +227,17 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
         "あなたはフリマアプリの「AI ライブ競り」の実況アナウンサー兼、各参加者の AI 代理人の声優です。\n"
         "価格がせり上がり、上限を超えた人から降りていきました。各参加者のキャラクターの口調で、その場面のひとこと(各40字以内)を書いてください。\n"
         "kind=drop は降りるときの潔い・悔しいひとこと。kind=sold は落札した人の喜びのひとこと。note は参加者が入れたひとことで、内容に軽く触れてよい。\n"
+        "strategy は参加者が選んだ戦略で、口調(character)はそのままに振る舞いだけを変える。"
+        "攻め=序盤で降りる人も強気で威勢がいい(「まだ本気を出してない!」のような負けん気)。"
+        "控えめ=手の内を明かさない、含みのある静かな言い回し(「今日は様子見にしておきます」など)。ふつう=自然体。\n"
+        "実況は、攻めの参加者がいれば序盤から強気の勢いを、控えめの参加者がいれば読み合いの静けさを伝えてよい。\n"
         "実況(commentary)は2行(各60字以内)で、会場を盛り上げる。\n"
         "禁止:下に無い金額を書く・だれかの上限を推測して書く・人を傷つける言葉。金額を書くなら price の値か落札額だけ。\n"
         "実況とひとことでは、落札額の決まり方・だれかの上限・最低落札価格には触れない(「上限」「最低落札」という言葉を使わない。"
         "決まり方は画面に別に出す)。サクラ・仕込み・やらせの話をしない。\n"
         f"商品名: {title}\n結果: {'落札' if outcome == 'sold' else '不成立'}\n落札額: {_yen(final_price)}\n"
         f"落札者: {winner_nickname or 'なし'}({PERSONA_LABELS[persona_or_standard(winner_persona)] if winner_persona else 'なし'})\n"
-        "場面:\n" + "\n".join(_speaker(e, notes) for e in speaking) + "\n"
+        "場面:\n" + "\n".join(_speaker(e, notes, strategies) for e in speaking) + "\n"
         '出力は JSON: {"lines": [{"i": 0, "line": "..."}], "commentary": ["...", "..."]}', give_up=GIVE_UP_SECONDS)
     got = _valid(data, speaking, allowed)
     if got is None:
