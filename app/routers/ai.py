@@ -85,4 +85,5 @@ def info():
 def story(body: StoryIn, _: User = Depends(current_user)):
     """AI インタビュー:出品者の答えから「出品者に聞きました」の紹介文を作る。DB は変えない(承認したら画面が説明欄に足す)。"""
     answers = [{"id": a.id, "text": a.text} for a in body.answers]
-    return ai_story.build(body.title, body.category, body.condition, body.brand, answers, body.extra_question)
+    return ai_story.build(body.title, body.category, body.condition, body.brand, answers, body.extra_question,
+                          body.extra_question2)

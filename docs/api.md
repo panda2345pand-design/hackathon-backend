@@ -595,7 +595,8 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 | `use` | 使い方・よかった点 | どんなふうに使いましたか? よかったところは? |
 | `weak` | 気になる点 | 使ってわかった気になる点・弱点はありますか? |
 | `pass` | 手放す理由 | 手放す理由と、次に使う人へひとことお願いします。 |
-| `extra` | AI からの追加の質問 | (前の返事の `follow_up.text`) |
+| `extra` | AI からの深掘りの質問 | (前の返事の `follow_ups[0].text`) |
+| `extra2` | AI からの深掘りの質問 2 | (前の返事の `follow_ups[1].text`) |
 
 入力:
 ```json
@@ -607,8 +608,8 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 }
 ```
 - `title` 1〜100 字(必須)。`category` 80 字・`condition` 40 字・`brand` 80 字まで(null 可)
-- `answers` 1〜5 件。`id` は上の 5 つのどれかで重複しない。`text` は 0〜300 字。空でない答えが 1 つも無ければ 422
-- `extra_question`:`answers` に `extra` があるときだけ必須(1〜80 字)
+- `answers` 1〜6 件。`id` は上の 6 つのどれかで重複しない。`text` は 0〜300 字。空でない答えが 1 つも無ければ 422
+- `extra_question`:`answers` に `extra` があるときだけ必須(1〜80 字)。`extra_question2`:`answers` に `extra2` があるときだけ必須(1〜80 字。2026-12-12 追加、省略可)
 - 上に無い項目(`min_price`・`max_price`・`price` など)は 422(`extra="forbid"`)。**出品者の最低価格はこの機能に入らない**
 - 未ログインは 401
 
@@ -618,13 +619,21 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
   "sentences": [{"text": "大学の写真サークルに入ったとき、先輩から譲ってもらったカメラだそうです。", "from": ["why"]},
                 {"text": "露出計が少しずれるため、明るい所では1段暗めに撮っていたそうです。", "from": ["weak"]}],
   "story": "大学の写真サークルに入ったとき、…撮っていたそうです。",
-  "follow_up": {"text": "旅行ではどんな場所を撮りましたか?"},
+  "follow_up": {"text": "「学園祭」ではどんなものを撮りましたか?"},
+  "follow_ups": [{"text": "「学園祭」ではどんなものを撮りましたか?", "source": "gemini"},
+                 {"text": "露出計のずれは、どんな場面で気になりましたか?", "source": "gemini"}],
   "dropped": 1, "excluded_money": false, "excluded_contact": false, "source": "gemini"
 }
 ```
 - `sentences[].from`:その文の根拠にした答えの id(1 つ以上)
 - `story`:`gemini` は文を改行なしでつないだもの。`fallback` は「・label:答え」の行を改行でつないだもの。400 字まで(超えるときは `weak` の文を残し、ほかの文を後ろから外す)。最大 6 文
-- `follow_up`:答えを深める質問 1 つか null。`fallback` のとき・すでに `extra` に答えているときは必ず null。値段・個人情報を聞く質問は null
+- `follow_ups`:深掘りの質問 0〜2 個(2026-12-12 追加)。Gemini が答えの中の具体的な言葉を「」で引いて、品の種類に合わせて作る(`source: "gemini"`)。
+  品の種類は商品名の言葉(参考書・赤本・シャツ・イヤホン など)を先に見て、無ければカテゴリで決める(`item_kind`。exam / books / clothes / electronics / hobby / sports / other)。
+  種類ごとの観点(参考書なら「どの単元で役に立ったか・書き込みや付箋」、服なら「どんな場面で着たか・サイズ感・着心地」)をプロンプトに入れる。
+  値段・個人情報・連絡先を聞く質問、「」で引いた言葉が答えに無い質問は捨てる。
+  Gemini が使えない・12 秒で返らない・使える質問が 1 つも無いときは、品の種類ごとの決まった質問 2 つ(`DEEP_DIVE_TEMPLATES`、`source: "template"`)。
+  `extra` か `extra2` にもう答えているときは必ず `[]`(深掘りは 1 回だけ)
+- `follow_up`:`follow_ups` の最初の 1 つか null(前の形。古い画面のため残す)
 - `dropped`:サーバーの検査で捨てた文の数(6 文・400 字に収めるために外した文も含む)
 - `excluded_money` / `excluded_contact`:答えに金額/連絡先があり、Gemini に渡す前に「(金額)」「(連絡先)」に置き換えたとき true。
   金額 = ¥・$・円・ドル・yen・USD の付いた数字、円の付かない「3万」「3万5千」「二万」、値段の言葉の近くの 3 桁以上の数字(「定価は12000」「5000で買った」)。
