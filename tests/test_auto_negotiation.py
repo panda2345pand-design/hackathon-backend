@@ -811,7 +811,8 @@ def test_limits_reach_neither_the_prompt_nor_the_ai_inputs_list(client, users, m
 
 
 # ---------- 買い手 AI のキャラ(persona):口調だけが変わり、金額は 1 円も変わらない ----------
-PERSONAS = ("standard", "osaka", "butler", "direct")
+PERSONAS = tuple(ai.PERSONAS)  # standard と 9 キャラ(2026-12-12 に 6 種を足した)
+assert len(PERSONAS) == 10
 
 
 def _negotiate_as(client, who, item_id, max_price, persona=None):
@@ -820,7 +821,7 @@ def _negotiate_as(client, who, item_id, max_price, persona=None):
 
 
 def test_persona_never_changes_a_single_yen(client, users, monkeypatch):
-    """同じ乱数の種・同じ条件で 4 キャラを流すと、各往復の提示額・合意額・成立するかが全部同じ。
+    """同じ乱数の種・同じ条件で全キャラ(standard をふくむ 10 種)を流すと、各往復の提示額・合意額・成立するかが全部同じ。
     規則(negotiation_rule.negotiate)に渡る引数は、出品価格・最低価格・上限・種の 4 つだけ(キャラは渡らない)。"""
     calls, real = [], negotiation_rule.negotiate
 
@@ -849,8 +850,8 @@ def test_persona_never_changes_a_single_yen(client, users, monkeypatch):
             assert _amounts(n["rounds"]) == _amounts(base["rounds"]), persona  # 各往復の提示額が 1 円も変わらない
             # 売り手のせりふはキャラで変わらない(キャラは買い手の口調だけ)
             assert [x["seller_message"] for x in n["rounds"]] == [x["seller_message"] for x in base["rounds"]]
-        # 口調は変わる(1 往復目の買い手のせりふが、4 キャラとも違う)
-        assert len({n["rounds"][0]["buyer_message"] for n in results.values()}) == 4
+        # 口調は変わる(1 往復目の買い手のせりふが、どのキャラでも違う)
+        assert len({n["rounds"][0]["buyer_message"] for n in results.values()}) == len(PERSONAS)
     assert seen_outcomes == {"agreed", "no_deal"}
     assert len(calls) == len(cases) * len(PERSONAS)
     for args, kwargs in calls:
@@ -884,7 +885,7 @@ def test_persona_prompt_only_adds_one_tone_sentence(monkeypatch):
     monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: prompts.__setitem__("old", prompt))
     ai.negotiation_messages("Nike running shoes", ROUNDS, "agreed", 4300)
     assert prompts["standard"] == prompts["old"] and ai._persona_tone("standard") == "" and "口調" not in prompts["old"]
-    for persona in ("osaka", "butler", "direct"):
+    for persona in PERSONAS[1:]:
         tone = ai._persona_tone(persona)
         assert tone and tone in prompts[persona] and prompts[persona].replace(tone, "") == prompts["standard"], persona
         assert "上限" not in prompts[persona] and "最低価格" not in prompts[persona] and "予算" not in tone
@@ -902,7 +903,7 @@ def test_persona_lines_pass_the_same_guards_as_standard():
         result = negotiation_rule.negotiate(price, floor, max_price, i)
         rounds, agreed = result["rounds"], result["agreed_price"]
         standard = ai._fallback_messages(rounds, agreed)
-        for persona in ("osaka", "butler", "direct"):
+        for persona in PERSONAS[1:]:
             messages = ai._fallback_messages(rounds, agreed, persona)
             assert ai._valid_messages({"rounds": messages}, rounds, agreed) == messages, (persona, rounds, messages)
             assert [m["seller_message"] for m in messages] == [m["seller_message"] for m in standard]

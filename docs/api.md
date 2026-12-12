@@ -507,7 +507,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 
 ### `POST /auctions/{join_code}/bids`(guest は認証なし、member は認証必須)
 入力 `{nickname(1..20), cap(100円単位), persona?, note?(0..60), guest_token?}` → 200 `{bid_id, guest_token, nickname, persona, cap, updated}`
-- 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。4 種以外の `persona` は `standard`
+- 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。10 種(下の「買い手 AI のキャラ」)以外の `persona` は `standard`
 - 締切後は 409 `auction_closed`。締めと同時に届いて、締めが先に通った入札も 409 `auction_closed`(200 を返したのに結果に入らない、を起こさない。入札を書く直前に部屋の行へ書き込みをかけて、締めと順番を付ける)。
   満員(60 人。仕込みの 3 人を含む)は 409 `room_full`。同じ会員の 2 本目(同時に届いたもの)は 409 `duplicate_bid`(DB の UNIQUE `(auction_id, user_id)`)
 - ニックネーム・ひとことは、悪口と個人情報(メールアドレス・電話番号など)だけを 422 `prohibited` で弾く(出品禁止物の規則は使わない。「子猫のために!」は通る)。ひらがなの「しね」「ころす」とカタカナの「バカ」は、前後がひらがな(バカはカタカナ)なら別の言葉の一部として通す(「安いしね」「わたしね」「よしね」「バカンス」は通る。「しね」「お前しね」「しねよ」「ぶっころす」「バカヤロー」は弾く)
@@ -539,10 +539,18 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 | `osaka` | 大阪のおばちゃん | 陽気な関西弁(「ほな、もう一声まけてえな」) |
 | `butler` | ていねいな執事 | 上品な執事口調(「◯◯にてお譲りいただけますと幸いでございます」) |
 | `direct` | 熱血マニア | 短く情熱的(「これずっと探してたんです」) |
+| `kyoto` | 京都のはんなり女将 | やわらかい京ことば(「ほな、{金額}ではいかがどすやろ」)。2026-12-12 追加 |
+| `edokko` | 江戸っ子の大将 | 威勢のいいべらんめえ口調。下品にしない(「ちょいと上げて、{金額}でどうでい」)。2026-12-12 追加 |
+| `samurai` | 義理堅い武士 | 「〜でござる」(「{金額}にていかがでござろう。約束は必ず守るでござる」)。2026-12-12 追加 |
+| `gyaru` | 元気なギャル | 明るい若者言葉(「じゃあ、{金額}でどうかな〜」)。2026-12-12 追加 |
+| `analyst` | 冷静なアナリスト | 提示額と前の往復からの動きだけを根拠に淡々と(「提示を上げて差を縮めます」)。相場など渡していない根拠は言わせない。2026-12-12 追加 |
+| `neko` | のんびり猫 | 語尾に「にゃ」(「じゃあ、{金額}でどうかにゃ」)。2026-12-12 追加 |
+
+- 同じ 10 種を AI ライブ競り(`POST /auctions/{join_code}/bids` の `persona`)でも選べる。降りる・落札のひとことの定型文(Gemini が使えないとき)と、Gemini に渡すキャラの説明は `app/services/auction_ai.py`
 
 - 知らない値・文字列でない値は `standard` として扱う(422 にしない)。返り値の `persona` は扱った値
 - 金額を決める規則(`negotiation_rule.negotiate`)には persona を渡さない(`app/services/auto_negotiation.py`)。テスト:`tests/test_auto_negotiation.py` の
-  `test_persona_never_changes_a_single_yen`(同じ乱数の種で 4 キャラを流し、各往復の提示額・合意額・結果が全部同じ)
+  `test_persona_never_changes_a_single_yen`(同じ乱数の種で全 10 種を流し、各往復の提示額・合意額・結果が全部同じ)
 - Gemini には、`standard` 以外のとき口調の指示を 1 文だけ足す。`standard` のプロンプト・定型文は、キャラを足す前と 1 字も同じ(`test_persona_prompt_only_adds_one_tone_sentence`)
 - 限度を言わせない検査(売り手は下限を、買い手は上限を言わない)は、どのキャラでも同じ。キャラの定型文もこの検査を通る(`test_persona_lines_pass_the_same_guards_as_standard`)
 - 売り手のせりふはキャラで変わらない

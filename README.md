@@ -207,7 +207,7 @@ tests/             pytest
 | 一覧・検索・詳細 | `GET /items`, `GET /items/{id}` | `repositories/items.py` |
 | 購入(同時購入は1人だけ成功) | `POST /items/{id}/purchase` | `services/items.py` |
 | 価格交渉 | `POST /items/{id}/offers`, `POST /offers/{id}/accept` | `services/offers.py` |
-| AI 同士の価格交渉(金額は規則、せりふは Gemini。買い手 AI のキャラ 4 種は口調だけで、金額は変わらない) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
+| AI 同士の価格交渉(金額は規則、せりふは Gemini。買い手 AI のキャラ 10 種(標準・大阪・執事・熱血・京都・江戸っ子・武士・ギャル・アナリスト・猫)は口調だけで、金額は変わらない) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
 | AI 専属店員(ログインなし。実演販売のひとこと・質問への即答。出品者の最低価格は渡さない) | `POST /items/{id}/ai-clerk` | `services/ai_clerk.py` |
 | AI ライブ競り(何人かが上限を 1 回入れ、2 番目に高い上限で落札額が決まる。せりふは Gemini、金額は規則) | `POST /auctions`, `GET /auctions/active`, `GET /auctions/{join_code}`, `POST /auctions/{join_code}/bids`, `GET /auctions/{join_code}/me`, `POST /auctions/{join_code}/close-now` | `services/auction_rule.py`, `services/auctions.py`, `services/auction_ai.py` |
 | 規則の試し台(ログインなし。自分で入れた 3 つの数字で、本番と同じ規則を試す。DB・Gemini は使わない) | `POST /ai/negotiation-preview` | `services/negotiation_preview.py` |

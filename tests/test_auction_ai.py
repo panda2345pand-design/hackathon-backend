@@ -65,6 +65,24 @@ def test_persona_fallback():
     assert auction_ai.persona_or_standard(None) == "standard"
 
 
+def test_every_persona_has_auction_lines_that_pass_the_line_checks():
+    """2026-12-12 に足した 6 キャラもふくめ、1 対 1 の交渉と同じキャラが選べ、降りる・落札のひとことと実況用の説明がそろっている。
+    定型文も Gemini のひとことと同じ検査(NG 語・字数・規約)を通る。"""
+    from app.services import ai
+    assert set(auction_ai.PERSONAS) == set(ai.PERSONAS) and len(auction_ai.PERSONAS) == 10
+    for p in auction_ai.PERSONAS:
+        assert auction_ai.persona_or_standard(p) == p and p in auction_ai.PERSONA_LABELS
+        for line in [*auction_ai.DROP_LINES[p], auction_ai.SOLD_LINES[p]]:
+            assert len(line) <= auction_ai.LINE_CHARS and not auction_ai._has_ng(line) and not ai.check_rules(line), (p, line)
+        assert len(set(auction_ai.DROP_LINES[p])) == 3
+    # 降りた人のキャラの定型文が使われる(同じキャラが続いても、文を回す)
+    events = [{"kind": "drop", "persona": "neko", "price": 3000, "nickname": "a"},
+              {"kind": "drop", "persona": "neko", "price": 3100, "nickname": "b"},
+              {"kind": "sold", "persona": "samurai", "price": 3200, "nickname": "c"}]
+    out, _ = auction_ai._fallback_lines(events, "sold", 3200, "本", "c")
+    assert [e["line"] for e in out] == [*auction_ai.DROP_LINES["neko"][:2], auction_ai.SOLD_LINES["samurai"]]
+
+
 # ---------- BE レビューの指摘 7・9・10 ----------
 def test_fallback_commentary_says_how_the_price_was_set():
     """指摘 7:定型文の実況は事実どおり。2 番目の上限で決まったときだけ「2番目に高い上限」と言う。不成立で「上限は公開されません」と言わない。"""

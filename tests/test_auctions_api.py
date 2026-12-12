@@ -92,8 +92,9 @@ def test_guest_bid_overwrite_and_close(client, users):
     r2 = place(client, code, "ふうた", 8700, persona="osaka", token=me["guest_token"]).json()
     assert r2["updated"] is True and r2["bid_id"] == me["bid_id"] and r2["guest_token"] == me["guest_token"]
     other = place(client, code, "けんじ", 6200, persona="unknown").json()
-    assert other["persona"] == "standard"  # 4 種以外は standard
-    assert len(client.get(f"/auctions/{code}").json()["participants"]) == 2
+    assert other["persona"] == "standard"  # 10 種以外は standard
+    assert place(client, code, "たま", 6000, persona="analyst").json()["persona"] == "analyst"  # 2026-12-12 に足したキャラ
+    assert len(client.get(f"/auctions/{code}").json()["participants"]) == 3
 
     detail = close(client, code, users["alice"])
     assert detail["status"] == "closed" and detail["created_by_me"] is True and detail["closed_at"]

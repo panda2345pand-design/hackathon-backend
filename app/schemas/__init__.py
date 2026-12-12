@@ -30,7 +30,7 @@ class MinPriceIn(BaseModel):
 
 class AutoNegotiateIn(BaseModel):
     max_price: int = Field(ge=1, le=9_999_999)
-    # 買い手 AI のキャラ(口調だけ。金額は変わらない)。standard / osaka / butler / direct。省略・知らない値は standard
+    # 買い手 AI のキャラ(口調だけ。金額は変わらない)。一覧は services/ai.py の PERSONAS(10 種)。省略・知らない値は standard
     persona: str = Field(default="standard")
 
     @field_validator("persona", mode="before")
