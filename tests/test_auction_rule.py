@@ -97,7 +97,9 @@ def test_events_timeline_shape():
 def test_persona_does_not_change_money():
     """キャラは金額に関係しない(同じ上限ならどのキャラでも結果は同じ)。"""
     base = R.run([bid(1, 5000), bid(2, 7000)], 3000, 4000)
-    for p in ("osaka", "butler", "direct"):
+    from app.services.auction_ai import PERSONAS
+    assert len(PERSONAS) == 10
+    for p in PERSONAS:
         r = R.run([bid(1, 5000, p), bid(2, 7000, p)], 3000, 4000)
         assert (r["winner_bid_id"], r["final_price"]) == (base["winner_bid_id"], base["final_price"])
 

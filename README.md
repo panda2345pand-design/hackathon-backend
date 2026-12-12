@@ -207,7 +207,7 @@ tests/             pytest
 | 一覧・検索・詳細 | `GET /items`, `GET /items/{id}` | `repositories/items.py` |
 | 購入(同時購入は1人だけ成功) | `POST /items/{id}/purchase` | `services/items.py` |
 | 価格交渉 | `POST /items/{id}/offers`, `POST /offers/{id}/accept` | `services/offers.py` |
-| AI 同士の価格交渉(金額は規則、せりふは Gemini。買い手 AI のキャラ 4 種は口調だけで、金額は変わらない) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
+| AI 同士の価格交渉(金額は規則、せりふは Gemini。買い手 AI のキャラ 10 種(標準・大阪・執事・熱血・京都・江戸っ子・武士・ギャル・アナリスト・猫)は口調だけで、金額は変わらない) | `PATCH /items/{id}/min-price`, `POST /items/{id}/auto-negotiate`, `GET /items/{id}/negotiations` | `services/negotiation_rule.py`, `services/auto_negotiation.py` |
 | AI 専属店員(ログインなし。実演販売のひとこと・質問への即答。出品者の最低価格は渡さない) | `POST /items/{id}/ai-clerk` | `services/ai_clerk.py` |
 | AI ライブ競り(何人かが上限を 1 回入れ、2 番目に高い上限で落札額が決まる。せりふは Gemini、金額は規則) | `POST /auctions`, `GET /auctions/active`, `GET /auctions/{join_code}`, `POST /auctions/{join_code}/bids`, `GET /auctions/{join_code}/me`, `POST /auctions/{join_code}/close-now` | `services/auction_rule.py`, `services/auctions.py`, `services/auction_ai.py` |
 | 規則の試し台(ログインなし。自分で入れた 3 つの数字で、本番と同じ規則を試す。DB・Gemini は使わない) | `POST /ai/negotiation-preview` | `services/negotiation_preview.py` |
@@ -370,7 +370,7 @@ tests/             pytest
 - 数字の出どころは `models_ml/price_metrics.json`・`models_ml/cluster_info.json`。学習し直しは `python -m ml.train_price` / `python -m ml.train_cluster`(要 `pip install -r ml/requirements-train.txt` と `data/` のデータ)。
 
 ## テストと CI
-- `pytest` で 525 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、Gemini に渡す項目の一覧がプロンプトの材料と一致し、限度額がプロンプトにも一覧にも入らないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、AI 交渉のせりふを 10 秒であきらめること、買い手 AI のキャラで金額が 1 円も変わらないこと、AI 専属店員に最低価格が渡らないこと・できない約束や根拠のない誇張・説明に無い状態の断定を使わないこと、AI ライブ競りの規則(正直に上限を入れるのが一番得なことの総当たり)・API・せりふの検査、AI インタビューで根拠の無い文・答えに無い数字や金額を捨てること・価格の項目を受け取らないこと、写真でまとめて査定で値段を Gemini に出させないこと・枠の検査・セット価格の規則、ウォームアップ、MySQL が値の変わらない UPDATE を 0 行と数えても入札の関門が通ること、起動時のマイグレーションを環境変数で止められること、あきらめた Gemini の呼び出しがスレッドを埋めないこと、言葉の途中の「しね」「バカ」を悪口と見ないこと、秘密の金額の漏れの検査が参加番号・UUID の中の数字で誤って落ちないこと)。
+- `pytest` で 526 件(API の結合テスト、同時購入、交渉から購入まで、AI 同士の価格交渉の規則と合意額での購入、乱数の種を買い手が再現できないこと、Gemini に渡す項目の一覧がプロンプトの材料と一致し、限度額がプロンプトにも一覧にも入らないこと、規則のシミュレーションと同梱の成績表の突き合わせ、規則の試し台、写真、お知らせ、WebSocket(認証・commit の後にだけ届く・切れたあとの片づけ・認証前の接続も上限に数える)、禁止物の規則、機械学習の推論、クラスタの日本語名、マイグレーション、Gemini の 2 本目の問い合わせ、AI 交渉のせりふを 10 秒であきらめること、買い手 AI のキャラで金額が 1 円も変わらないこと、AI 専属店員に最低価格が渡らないこと・できない約束や根拠のない誇張・説明に無い状態の断定を使わないこと、AI ライブ競りの規則(正直に上限を入れるのが一番得なことの総当たり)・API・せりふの検査、AI インタビューで根拠の無い文・答えに無い数字や金額を捨てること・価格の項目を受け取らないこと、写真でまとめて査定で値段を Gemini に出させないこと・枠の検査・セット価格の規則、ウォームアップ、MySQL が値の変わらない UPDATE を 0 行と数えても入札の関門が通ること、起動時のマイグレーションを環境変数で止められること、あきらめた Gemini の呼び出しがスレッドを埋めないこと、言葉の途中の「しね」「バカ」を悪口と見ないこと、秘密の金額の漏れの検査が参加番号・UUID の中の数字で誤って落ちないこと)。
 - テストは SQLite と `AUTH_MODE=dev` で、Gemini のキーが無い状態で動く(`tests/conftest.py`)。
 - GitHub Actions(`.github/workflows/ci.yml`)が、main への push とプルリクエストごとに `pytest` を実行する。結果はこのページの先頭のバッジ。
 

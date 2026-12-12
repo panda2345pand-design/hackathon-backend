@@ -25,7 +25,7 @@ class BidIn(BaseModel):
     # 100 円単位だけ受け付ける。落札額は 100 円単位に切り上げるので、上限も 100 円単位にしておくと
     # 「上限を偽っても得をしない」が端数でも崩れない(app/services/auction_rule.py の説明)
     cap: int = Field(ge=100, le=9_999_900, multiple_of=100)
-    persona: str = Field(default="standard", max_length=20)  # 4 種以外は standard にする
+    persona: str = Field(default="standard", max_length=20)  # 10 種(services/auction_ai.PERSONAS)以外は standard にする
     note: str = Field(default="", max_length=60)
     guest_token: str | None = Field(default=None, max_length=100)
 
