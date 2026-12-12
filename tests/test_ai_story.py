@@ -25,7 +25,7 @@ def _fake(monkeypatch, reply):
     prompts, hedges = [], []
     prompts_hedges[:] = [hedges]
 
-    def fake(prompt, give_up=None, hedge_at=None):
+    def fake(prompt, give_up=None, hedge_at=None, pool=None):
         prompts.append((prompt, give_up))
         hedges.append(hedge_at)
         return reply

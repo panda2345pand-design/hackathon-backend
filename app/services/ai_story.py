@@ -24,6 +24,7 @@ import logging
 import re
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 
 from app.ml.predictor import category_label_ja, condition_label_ja
 from app.services import ai
@@ -38,6 +39,11 @@ STORY_GIVE_UP_SECONDS = 12.0
 # 3 秒の 2 本目に加えて 5.5 秒・8 秒にも出し、どれか 1 本が 12 秒までに返る見込みを上げる
 # (速い回は 2.5 秒前後で返るので、増える呼び出しは遅い回の分だけ。2026-12-12 の実測は research/2026-12-12-story-deep/timing.md)
 STORY_HEDGE_AT = (3.0, 5.5, 8.0)
+# インタビュー専用のスレッドの池。1 回の最大は 初回 + 重ねる 3 本 = 4 本で、あきらめた分も Gemini が返すまでスレッドを持つ。
+# 共有の池(ai._pool、32 本)を使うと、遅い回が重なったときに交渉・店員・競り・査定のスレッドを奪うので分ける。
+# 16 本 = 最悪の形(4 本とも遅い)のインタビューが 4 つ同時でも埋まらない。空きを待つ問い合わせは 12 秒で取り消される
+STORY_MAX_WORKERS = 16
+_story_pool = ThreadPoolExecutor(max_workers=STORY_MAX_WORKERS, thread_name_prefix="gemini-story")
 
 # 決まった質問(frontend の src/api/assist.ts の STORY_QUESTIONS と同じ id・同じ文字列)。extra の質問の文は AI が作る
 QUESTIONS = {
@@ -407,7 +413,7 @@ def build(title: str, category: str | None, condition: str | None, brand: str | 
     given = {"extra": extra_question, "extra2": extra_question2}
     extra_qs = {i: mask(q)[0] for i, q in given.items() if q and i in masked}
     data = ai._ask_json(build_prompt(title, category, condition, brand, masked, extra_qs), give_up=STORY_GIVE_UP_SECONDS,
-                        hedge_at=STORY_HEDGE_AT)
+                        hedge_at=STORY_HEDGE_AT, pool=_story_pool)
     ups = follow_ups(data, masked, title, category)
     raw = data.get("sentences") if isinstance(data, dict) else None
     if not isinstance(raw, list):

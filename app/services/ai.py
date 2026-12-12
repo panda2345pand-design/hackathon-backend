@@ -87,7 +87,8 @@ GEMINI_MAX_WORKERS = 32
 _pool = ThreadPoolExecutor(max_workers=GEMINI_MAX_WORKERS, thread_name_prefix="gemini")
 
 
-def _ask_json(prompt, give_up: float | None = None, hedge_at: tuple[float, ...] | None = None) -> dict | None:
+def _ask_json(prompt, give_up: float | None = None, hedge_at: tuple[float, ...] | None = None,
+              pool: ThreadPoolExecutor | None = None) -> dict | None:
     """Gemini に JSON で答えさせる。失敗したら None(呼び出し側が fallback に切り替える)。
 
     遅い回への対策(2026-11-15 実測):同じ問い合わせでも、約2秒で返る回と 5〜13秒かかる回がある。
@@ -97,34 +98,48 @@ def _ask_json(prompt, give_up: float | None = None, hedge_at: tuple[float, ...] 
 
     give_up:最初の1本を出したときから数えて、あきらめるまでの秒数(2本目を待つ時間もこの中に入る)。
     渡さなければ今までどおり HEDGE_AFTER_SECONDS + GIVE_UP_SECONDS(28 秒)。
-    hedge_at:最初の1本から数えて、まだ返らなければ同じ問い合わせをもう1本出す時刻(秒)の並び。既定は HEDGE_AFTER_SECONDS の 1 回だけ。
+    hedge_at:最初の1本から数えて、まだ答えが無ければ同じ問い合わせをもう1本出す時刻(秒)の並び。既定は HEDGE_AFTER_SECONDS の 1 回だけ。
+      渡したときは、走っている問い合わせが全部失敗(例外・JSON でない)していても、残りの時刻にはもう1本出す(一時的な失敗で定型文にしない)。
+      渡さないほかの機能は今までどおり、全部失敗したらすぐ None。
+    pool:問い合わせを走らせるスレッドの池(既定は共有の _pool)。AI インタビューは専用の池を渡し、ほかの機能とスレッドを取り合わない。
+    答えが返った・あきらめたときは、まだ始まっていない問い合わせを取り消す。走っているものは止められないので、結果を待たずに捨てる。
     """
     if not _gemini():
         return None
     if give_up is None:
         give_up = HEDGE_AFTER_SECONDS + GIVE_UP_SECONDS
+    retry_after_failure = hedge_at is not None
+    pool = pool or _pool
     t0 = time.monotonic()
-    pending = {_pool.submit(_generate, prompt)}
-    launches = sorted(h for h in (hedge_at if hedge_at is not None else (HEDGE_AFTER_SECONDS,)) if h < give_up)
-    while pending:
-        elapsed = time.monotonic() - t0
-        if elapsed >= give_up:
-            log.warning("Gemini call timed out after %.0fs", elapsed)
-            return None
-        until = min(launches[0], give_up) if launches else give_up
-        done, pending = wait(pending, timeout=max(0.0, until - elapsed), return_when=FIRST_COMPLETED)
-        for f in done:
-            try:
-                data = json.loads(f.result().text)
-                if isinstance(data, dict):
-                    return data
-            except Exception as e:  # 片方が失敗しても、もう片方を待つ
-                log.warning("Gemini call failed: %r", e)
-        # まだ返っていない回があり、次の時刻を過ぎたら、同じ問い合わせをもう1本出す
-        if pending and launches and time.monotonic() - t0 >= launches[0]:
-            launches.pop(0)
-            pending.add(_pool.submit(_generate, prompt))
-    return None
+    pending = {pool.submit(_generate, prompt)}
+    launches = sorted(h for h in (hedge_at if retry_after_failure else (HEDGE_AFTER_SECONDS,)) if h < give_up)
+    try:
+        while pending or (retry_after_failure and launches):
+            elapsed = time.monotonic() - t0
+            if elapsed >= give_up:
+                log.warning("Gemini call timed out after %.0fs", elapsed)
+                return None
+            until = min(launches[0], give_up) if launches else give_up
+            if pending:
+                done, pending = wait(pending, timeout=max(0.0, until - elapsed), return_when=FIRST_COMPLETED)
+            else:  # 走っている問い合わせが全部失敗した。次の時刻まで待ってから出し直す
+                time.sleep(max(0.0, until - elapsed))
+                done = set()
+            for f in done:
+                try:
+                    data = json.loads(f.result().text)
+                    if isinstance(data, dict):
+                        return data
+                except Exception as e:  # 片方が失敗しても、もう片方を待つ
+                    log.warning("Gemini call failed: %r", e)
+            # 次の時刻を過ぎたら、同じ問い合わせをもう1本出す(ほかの機能は、まだ返っていない回があるときだけ)
+            if launches and time.monotonic() - t0 >= launches[0] and (pending or retry_after_failure):
+                launches.pop(0)
+                pending.add(pool.submit(_generate, prompt))
+        return None
+    finally:
+        for f in pending:
+            f.cancel()  # 始まっていなければ取り消す。走っているものは結果を捨てる(待たない)
 
 
 # ---------- ウォームアップ(起動直後の1回目だけ遅い問題への対策) ----------
