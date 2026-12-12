@@ -1039,7 +1039,7 @@ _REAL_PERSONA_NO_DEAL = [(18900, 29200), (19900, 28600), (21600, 27600), (23700,
     (3, "めっちゃ欲しいので¥23,700まで上げてみますね。"),  # 本物(gyaru)
     (3, "¥23,700までなら払えます。"), (3, "¥23,700まで払うよ。"), (3, "23700円まで上げられます。"), (3, "２万３７００円まで出しますにゃ。"),
     (3, "¥23,700なら払えるで。"), (3, "2万円までは出せるけど、¥23,700でどうでい。"), (3, "¥23,700が限界です。"),
-    (2, "上げて¥21,600、これより上は無理です。"),
+    (2, "上げて¥21,600、¥21,600より上は無理です。"), (2, "23700までは上げます。¥21,600でどうですか。"), (3, "¥23,700以上は出ません。"),
 ])
 def test_buyer_amount_with_up_to_is_not_used(i, line):
     """「¥◯◯まで出す/上げる/払う」は、その金額が買い手の上限だと読める。どの往復でも使わない(定型文にする)。"""
@@ -1109,7 +1109,9 @@ def test_up_to_check_blocks_only_the_real_lines_that_hint_a_limit():
     blocked = [x for x in REAL_PERSONA_BUYER if ai._says_limit(x, ai.BUYER_LIMIT_WORDS + ai.BUYER_HOLD_WORDS)]
     blocked += [x for x in REAL_PERSONA_SELLER if ai._says_limit(x, ai.SELLER_LIMIT_WORDS)]
     assert blocked == _UP_TO_BLOCKED
-    for ok in ("¥4,000でいかがですか。", "上げて¥4,000でお願いします。", "¥4,000に下げます。", "¥5,000から¥4,500に下げます。"):
+    for ok in ("¥4,000でいかがですか。", "上げて¥4,000でお願いします。", "¥4,000に下げます。", "¥5,000から¥4,500に下げます。",
+               # Codex のレビュー:「より高」「より安」「無理」を言葉で見ると、次のふつうの申し出まで弾いていた
+               "前回より高い¥4,000でお願いします。", "前回より安く¥4,500でいかがでしょうか。", "無理を言ってすみませんが、¥4,000でお願いします。"):
         assert not ai._says_limit(ok, ai.BUYER_LIMIT_WORDS + ai.BUYER_HOLD_WORDS + ai.SELLER_LIMIT_WORDS), ok
 
 
