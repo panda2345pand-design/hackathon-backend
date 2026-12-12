@@ -17,12 +17,17 @@ GOOD = [
 ]
 
 
+prompts_hedges: list = []
+
+
 def _fake(monkeypatch, reply):
     """Gemini の返事を差し替える。渡されたプロンプトを記録して返す。"""
-    prompts = []
+    prompts, hedges = [], []
+    prompts_hedges[:] = [hedges]
 
-    def fake(prompt, give_up=None):
+    def fake(prompt, give_up=None, hedge_at=None):
         prompts.append((prompt, give_up))
+        hedges.append(hedge_at)
         return reply
     monkeypatch.setattr(ai, "_ask_json", fake)
     return prompts
@@ -52,6 +57,8 @@ def test_timeout_falls_back(monkeypatch):
     prompts = _fake(monkeypatch, None)  # _ask_json は時間切れのとき None
     out = _build()
     assert out["source"] == "fallback" and prompts[0][1] == ai_story.STORY_GIVE_UP_SECONDS == 12.0
+    # 紹介文と深掘りの質問は 1 回の問い合わせで作り、遅いときは 3・5.5・8 秒に重ねて出す
+    assert len(prompts) == 1 and prompts_hedges[0] == [ai_story.STORY_HEDGE_AT] == [(3.0, 5.5, 8.0)]
 
 
 def test_wrong_shape_falls_back(monkeypatch):

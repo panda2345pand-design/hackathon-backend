@@ -5,7 +5,7 @@
 - 「判定」は説明できる形にする:禁止物はまずキーワードの規則で見て、次に Gemini。交渉の通りやすさは数字の規則で決め、Gemini は文章だけを書く。
 """
 import json
-from concurrent.futures import ThreadPoolExecutor, TimeoutError, as_completed, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import logging
 import re
 import threading
@@ -87,7 +87,7 @@ GEMINI_MAX_WORKERS = 32
 _pool = ThreadPoolExecutor(max_workers=GEMINI_MAX_WORKERS, thread_name_prefix="gemini")
 
 
-def _ask_json(prompt, give_up: float | None = None) -> dict | None:
+def _ask_json(prompt, give_up: float | None = None, hedge_at: tuple[float, ...] | None = None) -> dict | None:
     """Gemini に JSON で答えさせる。失敗したら None(呼び出し側が fallback に切り替える)。
 
     遅い回への対策(2026-11-15 実測):同じ問い合わせでも、約2秒で返る回と 5〜13秒かかる回がある。
@@ -97,26 +97,33 @@ def _ask_json(prompt, give_up: float | None = None) -> dict | None:
 
     give_up:最初の1本を出したときから数えて、あきらめるまでの秒数(2本目を待つ時間もこの中に入る)。
     渡さなければ今までどおり HEDGE_AFTER_SECONDS + GIVE_UP_SECONDS(28 秒)。
+    hedge_at:最初の1本から数えて、まだ返らなければ同じ問い合わせをもう1本出す時刻(秒)の並び。既定は HEDGE_AFTER_SECONDS の 1 回だけ。
     """
     if not _gemini():
         return None
     if give_up is None:
         give_up = HEDGE_AFTER_SECONDS + GIVE_UP_SECONDS
     t0 = time.monotonic()
-    futures = [_pool.submit(_generate, prompt)]
-    done, _ = wait(futures, timeout=min(HEDGE_AFTER_SECONDS, give_up))
-    if not done and time.monotonic() - t0 < give_up:
-        futures.append(_pool.submit(_generate, prompt))
-    try:
-        for f in as_completed(futures, timeout=max(0.0, give_up - (time.monotonic() - t0))):
+    pending = {_pool.submit(_generate, prompt)}
+    launches = sorted(h for h in (hedge_at if hedge_at is not None else (HEDGE_AFTER_SECONDS,)) if h < give_up)
+    while pending:
+        elapsed = time.monotonic() - t0
+        if elapsed >= give_up:
+            log.warning("Gemini call timed out after %.0fs", elapsed)
+            return None
+        until = min(launches[0], give_up) if launches else give_up
+        done, pending = wait(pending, timeout=max(0.0, until - elapsed), return_when=FIRST_COMPLETED)
+        for f in done:
             try:
                 data = json.loads(f.result().text)
                 if isinstance(data, dict):
                     return data
             except Exception as e:  # 片方が失敗しても、もう片方を待つ
                 log.warning("Gemini call failed: %r", e)
-    except TimeoutError:
-        log.warning("Gemini call timed out after %.0fs", time.monotonic() - t0)
+        # まだ返っていない回があり、次の時刻を過ぎたら、同じ問い合わせをもう1本出す
+        if pending and launches and time.monotonic() - t0 >= launches[0]:
+            launches.pop(0)
+            pending.add(_pool.submit(_generate, prompt))
     return None
 
 

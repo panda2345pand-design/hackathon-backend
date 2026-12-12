@@ -116,3 +116,19 @@ def test_abandoned_slow_calls_do_not_starve_other_features(monkeypatch):
         assert ai.GEMINI_MAX_WORKERS >= 32
     finally:
         release.set()
+
+
+# ---------- 何本目まで出すか(hedge_at) ----------
+def test_hedge_at_sends_a_third_call_when_the_first_two_are_slow(monkeypatch):
+    """AI インタビューは 3・5.5・8 秒に重ねて出す。1・2 本目がどちらも遅い回でも、3 本目が間に合えば使う。"""
+    calls = _fake(monkeypatch, [2.0, 2.0, 0.0])
+    t0 = time.monotonic()
+    assert ai._ask_json("x", give_up=1.5, hedge_at=(0.2, 0.5)) == {"n": 2}
+    assert len(calls) == 3 and time.monotonic() - t0 < 1.0
+
+
+def test_hedge_at_sends_nothing_more_once_an_answer_is_back(monkeypatch):
+    calls = _fake(monkeypatch, [0.3, 0.0])
+    assert ai._ask_json("x", give_up=1.5, hedge_at=(0.1, 0.5)) == {"n": 1}
+    time.sleep(0.5)
+    assert len(calls) == 2  # 2 本目が返ったので、0.5 秒の 3 本目は出していない
