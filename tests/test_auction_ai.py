@@ -166,3 +166,23 @@ def test_numbers_in_the_title_are_allowed_in_commentary(monkeypatch):
     _, _, source = auction_ai.generate_auction_lines("Nikon D5300", r["events"], r["outcome"], r["final_price"],
                                                      r["winner_nickname"], r["winner_persona"])
     assert source == "fallback"
+
+
+def test_winner_line_or_commentary_hinting_the_winner_could_pay_more_falls_back(monkeypatch):
+    """落札した人の上限は、だれにも見せない。落札のひとこと・実況で「¥◯◯まで出すつもりだった」「まだ出せた」「余裕」と言ったら定型文。
+    降りた人のひとことは、降りた価格が画面に出るので、ここでは見ない。実況の「¥◯◯まで競り上がった」はふつうの言い方なので通す。"""
+    r = _result()
+    sold_i = next(i for i, e in enumerate(r["events"]) if e["kind"] == "sold")
+    final = f"{r['final_price']:,}円"
+    for sold_line, commentary, ok in [
+        ("やったで、落札や", f"{final}まで競り上がりました", True),
+        (f"{final}まで出すつもりやったで", "おめでとう", False),
+        ("まだまだ出せたけど落札や", "おめでとう", False),
+        ("落札や、余裕やったわ", "おめでとう", False),
+        ("やったで、落札や", "ふうたさんはまだ払える余裕がありそう", False),
+        ("やったで、落札や", "ふうたさんの予算にはまだ余裕", False),
+    ]:
+        def answer(_, sold_line=sold_line, commentary=commentary):
+            return {"lines": [{"i": i, "line": sold_line if i == sold_i else "ええ勝負やった"} for i in _speaking(_result())],
+                    "commentary": [commentary, "おめでとう"]}
+        assert (_lines(monkeypatch, answer)[1][2] == "gemini") is ok, (sold_line, commentary)

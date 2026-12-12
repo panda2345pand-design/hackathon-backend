@@ -10,7 +10,7 @@ import json
 import re
 import unicodedata
 
-from app.services.ai import _ask_json, check_rules, format_yen
+from app.services.ai import _AMOUNT_UP_TO, _ask_json, check_rules, format_yen
 from app.services.ai_clerk import numbers_in
 
 # Gemini を待つ秒数。はじめは 6 秒にしていたが、本物の Gemini(2026-12-12、ローカル)ではセールストークも締めのせりふも
@@ -29,6 +29,10 @@ PITCH_GIVE_UP_SECONDS = 5.0
 PITCH_CLAIM_WORDS = ("大人気", "人気", "極上", "最高品質", "最高級", "激レア", "レア", "希少", "入手困難", "プレミア", "新品同様",
                      "限定", "超美品", "美品", "新品", "未使用", "未開封", "保証", "付属品", "完動", "破格", "絶対")
 LINE_NG_WORDS = ("上限", "最低落札", "サクラ", "さくら", "仕込み", "やらせ", "ヤラセ", "貧乏", "ケチ", "死ね", "バカ")
+# 落札した人の上限は、だれにも見せない(降りた人は降りた価格が画面に出る)。落札のひとこと・実況で、落札した人が
+# もっと出せた・その金額まで出すつもりだった、と読める言い方(2026-12-12。1 対 1 の交渉の「¥◯◯まで出すから」と同じ抜け)。
+# 落札のひとことは、金額のすぐ後ろの「まで」(ai._AMOUNT_UP_TO)も見る。実況の「¥◯◯まで競り上がった」はふつうの言い方なので、実況では見ない
+WINNER_LIMIT_WORDS = ("出せ", "払え", "余裕", "限界", "精一杯", "ギリギリ", "ぎりぎり", "予算", "財布", "まだ上", "まだ出", "まだ払")
 LINE_CHARS, LINE_CHARS_LIMIT = 40, 60
 COMMENTARY_CHARS_LIMIT = 80
 PITCH_CHARS_LIMIT = 220
@@ -206,6 +210,8 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
         "禁止:下に無い金額を書く・だれかの上限を推測して書く・人を傷つける言葉。金額を書くなら price の値か落札額だけ。\n"
         "実況とひとことでは、落札額の決まり方・だれかの上限・最低落札価格には触れない(「上限」「最低落札」という言葉を使わない。"
         "決まり方は画面に別に出す)。サクラ・仕込み・やらせの話をしない。\n"
+        "落札した人のひとことと実況では、落札した人がもっと出せた・その金額まで出すつもりだった、と読める言い方をしない"
+        "(「まだ出せた」「余裕」「◯◯まで出すつもり」など)。\n"
         f"商品名: {title}\n結果: {'落札' if outcome == 'sold' else '不成立'}\n落札額: {_yen(final_price)}\n"
         f"落札者: {winner_nickname or 'なし'}({PERSONA_LABELS[persona_or_standard(winner_persona)] if winner_persona else 'なし'})\n"
         "場面:\n" + "\n".join(_speaker(e, notes) for e in speaking) + "\n"
@@ -229,22 +235,29 @@ def _has_ng(text: str) -> bool:
     return any(w in plain for w in LINE_NG_WORDS)
 
 
+def _hints_winner_limit(text: str, up_to: bool) -> bool:
+    plain = unicodedata.normalize("NFKC", text)
+    return any(w in plain for w in WINNER_LIMIT_WORDS) or (up_to and _AMOUNT_UP_TO.search(plain) is not None)
+
+
 def _valid(data: dict | None, speaking: list[dict], allowed: set[int]) -> tuple[dict[int, str], list[str]] | None:
     if not data or not isinstance(data.get("lines"), list) or not isinstance(data.get("commentary"), list):
         return None
     want = {e["_i"] for e in speaking}
+    sold = {e["_i"] for e in speaking if e["kind"] == "sold"}
     lines: dict[int, str] = {}
     for row in data["lines"]:
         if not isinstance(row, dict) or row.get("i") not in want:
             return None
         text = _clean(row.get("line"))
         if not text or len(text) > LINE_CHARS_LIMIT or not _amounts_ok(text, allowed) or check_rules(text) \
-                or _has_ng(text):
+                or _has_ng(text) or (row["i"] in sold and _hints_winner_limit(text, up_to=True)):
             return None
         lines[row["i"]] = text
     commentary = [_clean(c) for c in data["commentary"]]
     if set(lines) != want or len(commentary) != 2 or any(not c or len(c) > COMMENTARY_CHARS_LIMIT
                                                           or not _amounts_ok(c, allowed) or check_rules(c) or _has_ng(c)
+                                                          or _hints_winner_limit(c, up_to=False)
                                                           for c in commentary):
         return None
     return lines, commentary
