@@ -506,3 +506,79 @@ def test_leak_check_catches_a_real_leak_in_the_detail(client, users, monkeypatch
     code = make_room(client, users["alice"], reserve_price=3700)["join_code"]
     with pytest.raises(AssertionError, match="sales_pitch"):
         assert_no_leak(client.get(f"/auctions/{code}").json(), {3700})
+
+
+# ---------- 戦略(攻め・ふつう・控えめ)と、終わったあとの「もし上限を別の額にしていたら」 ----------
+def _place_s(client, code, nickname, cap, strategy=None, token=None):
+    body = {"nickname": nickname, "cap": cap, "persona": "standard", "note": "", "guest_token": token}
+    if strategy is not None:
+        body["strategy"] = strategy
+    return client.post(f"/auctions/{code}/bids", json=body)
+
+
+def test_strategy_defaults_to_normal_and_is_kept_private(client, users):
+    code = make_room(client, users["alice"])["join_code"]
+    a = _place_s(client, code, "ふうた", 5000).json()
+    assert a["strategy"] == "normal"  # 選ばなければ「ふつう」
+    b = _place_s(client, code, "けんじ", 6000, strategy="aggressive").json()
+    assert b["strategy"] == "aggressive"
+    assert _place_s(client, code, "さくら", 4000, strategy="ずるい作戦").json()["strategy"] == "normal"  # 3 種以外は normal
+    again = _place_s(client, code, "けんじ", 6000, strategy="cautious", token=b["guest_token"]).json()
+    assert again["updated"] is True and again["strategy"] == "cautious"  # 入れ直しで変えられる
+    me = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": b["guest_token"]}).json()
+    assert me["strategy"] == "cautious"
+    detail = client.get(f"/auctions/{code}").json()
+    assert all("strategy" not in p for p in detail["participants"])  # 戦略は大画面の参加者一覧に出さない(手の内)
+
+
+def test_strategy_does_not_change_money_through_the_api(client, users):
+    """同じ上限なら、戦略をどう選んでも勝つ人と落札額は同じ(tests/test_auction_rule.py の API 版)。"""
+    outcomes = set()
+    for s1, s2 in (("normal", "normal"), ("aggressive", "cautious"), ("cautious", "aggressive"), ("aggressive", "aggressive")):
+        code = make_room(client, users["alice"])["join_code"]
+        _place_s(client, code, "ふうた", 5000, strategy=s1)
+        _place_s(client, code, "けんじ", 7000, strategy=s2)
+        r = close(client, code, users["alice"])["result"]
+        outcomes.add((r["winner_nickname"], r["final_price"], r["second_highest_cap"], tuple(e["price"] for e in r["events"])))
+    assert len(outcomes) == 1 and next(iter(outcomes))[:3] == ("けんじ", 5000, 5000)
+
+
+def test_strategy_changes_only_the_fallback_lines(client, users):
+    """定型文のせりふは戦略で変わる(攻め = 強気のひとこと、控えめ = 手の内を隠すひとこと)。"""
+    code = make_room(client, users["alice"])["join_code"]
+    _place_s(client, code, "ふうた", 5000, strategy="aggressive")
+    _place_s(client, code, "けんじ", 7000, strategy="cautious")
+    events = close(client, code, users["alice"])["result"]["events"]
+    lines = {e["nickname"]: e["line"] for e in events if e["kind"] in ("drop", "sold")}
+    assert lines["ふうた"].startswith("攻めきった!") and lines["けんじ"].startswith("静かに、いただきます。")
+
+
+def test_what_if_only_for_me_after_close(client, users):
+    """「もし上限を別の額にしていたら」は締めたあと本人の /me にだけ出る。部屋の GET(大画面)には出ない。"""
+    code = make_room(client, users["alice"], reserve_price=3700)["join_code"]
+    win = place(client, code, "ふうた", 8700).json()
+    lose = place(client, code, "けんじ", 6200).json()
+    before = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": win["guest_token"]}).json()
+    assert before["what_if"] is None  # 締める前は無い
+    detail = close(client, code, users["alice"])
+    assert "what_if" not in json.dumps(detail, ensure_ascii=False)
+    w = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": win["guest_token"]}).json()["what_if"]
+    assert w["won"] is True and w["final_price"] == 6200
+    assert all(r["pay"] == 6200 for r in w["rows"] if r["kind"] == "win")  # 勝っているかぎり払う額は同じ
+    assert_no_leak(w, {3700}, ("reserve_price",))
+    lo = client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": lose["guest_token"]}).json()["what_if"]
+    assert [r["kind"] for r in lo["rows"] if r["cap"] > 6200] == ["unknown"] * len([r for r in lo["rows"] if r["cap"] > 6200])
+    assert_no_leak(lo, {8700, 3700})  # 負けた人の what_if に、勝った人の上限も最低落札価格も無い
+    assert client.get(f"/auctions/{code}/me").json().get("what_if") is None  # 参加していない人には無い
+
+
+def test_loser_what_if_is_the_same_whatever_the_winner_cap(client, users):
+    """勝った人の上限と最低落札価格だけが違う 2 部屋で、負けた人の what_if はまったく同じ(推測の手がかりにならない)。"""
+    got = []
+    for winner_cap, reserve in ((8700, 3700), (9900, 4100)):
+        code = make_room(client, users["alice"], reserve_price=reserve)["join_code"]
+        place(client, code, "ふうた", winner_cap)
+        lose = place(client, code, "けんじ", 6200).json()
+        close(client, code, users["alice"])
+        got.append(client.get(f"/auctions/{code}/me", headers={"X-Auction-Token": lose["guest_token"]}).json()["what_if"])
+    assert got[0] == got[1]

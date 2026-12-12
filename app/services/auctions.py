@@ -71,6 +71,9 @@ DEMO_BOTS = (
     ("たかし(マニア)", "direct", "これずっと探してたんです!", (1.10, 1.35)),
 )
 
+# 仕込みの AI 代理人の戦略(せりふの演出だけ)。キャラ → 戦略。デモで 3 種の言い回しが見えるようにばらす
+DEMO_BOT_STRATEGIES = {"butler": "cautious", "osaka": "aggressive", "direct": "normal"}
+
 _rng = secrets.SystemRandom()
 _rate_lock = threading.Lock()
 _rate: dict[str, deque] = {}
@@ -193,7 +196,8 @@ def _seed_bots(db: Session, auction: Auction) -> None:
     for i, (nickname, persona, note, (lo, hi)) in enumerate(DEMO_BOTS):
         cap = auction_rule.ceil100(int(auction.reserve_price * _rng.uniform(lo, hi)))
         repo.add(db, new_auction_bid(auction.id, nickname, persona, note, max(100, cap), is_demo_bot=True,
-                                     created_at=auction.created_at.replace(microsecond=0) + timedelta(seconds=i)))
+                                     created_at=auction.created_at.replace(microsecond=0) + timedelta(seconds=i),
+                                     strategy=DEMO_BOT_STRATEGIES.get(persona, auction_ai.DEFAULT_STRATEGY)))
 
 
 # ---------- 上限を入れる ----------
@@ -210,7 +214,7 @@ def _hold_open(db: Session, auction_id: str) -> None:
 
 
 def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname: str, cap: int, persona: str,
-              note: str, guest_token: str | None) -> tuple[AuctionBid, str, bool]:
+              note: str, guest_token: str | None, strategy: str = auction_ai.DEFAULT_STRATEGY) -> tuple[AuctionBid, str, bool]:
     """返り値は (入札, 本人に返す合言葉, 上書きしたか)。同じ合言葉(member は同じ会員)なら締切まで何度でも上書きできる。"""
     _check_rate(f"ip:{ip}", IP_RATE_LIMIT)
     token = guest_token if guest_token and len(guest_token) >= MIN_GUEST_TOKEN_CHARS else None
@@ -233,6 +237,7 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
         raise Unprocessable("ニックネームを入れてください", "invalid_nickname")
     _check_bid_words(nickname, note)
     persona = auction_ai.persona_or_standard(persona)
+    strategy = auction_ai.strategy_or_normal(strategy)
 
     existing = repo.bid_by_user(db, a.id, user.id) if a.mode == MODE_MEMBER else (
         repo.bid_by_token(db, a.id, hash_token(token)) if token else None)
@@ -241,6 +246,7 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
             token = secrets.token_urlsafe(24)  # 会員がほかの端末から入れ直したとき:新しい合言葉に替える
             existing.guest_token_hash = hash_token(token)
         existing.nickname, existing.cap, existing.persona, existing.note = nickname, cap, persona, note
+        existing.strategy = strategy
         existing.updated_at = _now()  # created_at(同額のときの順番)は変えない
         _hold_open(db, a.id)
         db.commit()
@@ -254,7 +260,7 @@ def place_bid(db: Session, join_code: str, user: User | None, ip: str, nickname:
         _hold_open(db, a.id)
         bid = repo.add(db, new_auction_bid(a.id, nickname, persona, note, cap,
                                            user_id=user.id if a.mode == MODE_MEMBER else None,
-                                           guest_token_hash=hash_token(token)))
+                                           guest_token_hash=hash_token(token), strategy=strategy))
         db.commit()
     except IntegrityError:  # 同じ合言葉で同時に 2 回送られた
         db.rollback()
@@ -286,9 +292,10 @@ def refresh(db: Session, join_code: str) -> Auction:
 def _close(db: Session, auction_id: str, started_at: datetime, use_gemini: bool) -> None:
     a = db.get(Auction, auction_id)
     bids = repo.bids(db, auction_id)
-    result = auction_rule.run([auction_rule.Bid(b.id, b.nickname, b.persona, b.cap, b.created_at) for b in bids],
+    result = auction_rule.run([auction_rule.Bid(b.id, b.nickname, b.persona, b.cap, b.created_at, b.strategy) for b in bids],
                               a.start_price, a.reserve_price)
     notes = {b.id: b.note for b in bids}
+    strategies = {b.id: b.strategy for b in bids}  # せりふの演出だけに使う(結果の JSON には入れない)
     title, mode, item_id = a.title, a.mode, a.item_id
     winner = next((b for b in bids if b.id == result["winner_bid_id"]), None)
     winner_user_id = winner.user_id if winner else None
@@ -296,9 +303,10 @@ def _close(db: Session, auction_id: str, started_at: datetime, use_gemini: bool)
     args = (title, result["events"], result["outcome"], result["final_price"], result["winner_nickname"])
     how = {"second_highest_cap": result["second_highest_cap"], "total_bidders": result["total_bidders"]}
     if use_gemini:
-        events, commentary, source = auction_ai.generate_auction_lines(*args, result["winner_persona"], notes=notes, **how)
+        events, commentary, source = auction_ai.generate_auction_lines(*args, result["winner_persona"], notes=notes,
+                                                                        strategies=strategies, **how)
     else:
-        events, commentary, source = auction_ai.fallback_auction_lines(*args, **how)
+        events, commentary, source = auction_ai.fallback_auction_lines(*args, strategies=strategies, **how)
     public = {**result, "events": events, "commentary": commentary, "source": source}
 
     offer_id = None
@@ -354,7 +362,10 @@ def me(db: Session, join_code: str, token: str | None, user: User | None) -> dic
     can_purchase = False
     if won and a.offer_id and a.item_id and user and b.user_id == user.id:
         can_purchase = items_service.get(db, a.item_id).status != SOLD
-    return {"joined": True, "bid_id": b.id, "nickname": b.nickname, "persona": b.persona, "my_cap": b.cap,
-            "status": a.status, "won": won, "final_price": result["final_price"] if result else None,
+    # 「もし上限を別の額にしていたら」。本人がもう知っている値(自分の上限・勝ち負け・落札額・結果に出ている 2 番目の上限)だけから作る。
+    # ほかの人の上限と最低落札価格は渡さない(渡さなければ、どの行からも推測できない)
+    what_if = auction_rule.what_if(b.cap, won, result["final_price"], result["second_highest_cap"]) if result else None
+    return {"joined": True, "bid_id": b.id, "nickname": b.nickname, "persona": b.persona, "strategy": b.strategy,
+            "my_cap": b.cap, "status": a.status, "won": won, "final_price": result["final_price"] if result else None,
             "saved_yen": b.cap - result["final_price"] if won else None, "dropped_at_price": dropped,
-            "can_purchase": can_purchase, "item_id": a.item_id}
+            "can_purchase": can_purchase, "item_id": a.item_id, "what_if": what_if}

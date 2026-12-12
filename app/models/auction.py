@@ -59,6 +59,8 @@ class AuctionBid(Base):
     guest_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 合言葉の SHA-256。仕込みの AI は NULL
     nickname: Mapped[str] = mapped_column(String(20))
     persona: Mapped[str] = mapped_column(String(10))  # せりふの口調だけに使う。金額の計算には渡さない
+    # 戦略(aggressive 攻め / normal ふつう / cautious 控えめ)。せりふの口調と演出だけに使う。金額の計算には渡さない
+    strategy: Mapped[str] = mapped_column(String(10), server_default="normal")
     note: Mapped[str] = mapped_column(String(60))
     cap: Mapped[int] = mapped_column(Integer)  # 上限。本人の /me にしか返さない
     is_demo_bot: Mapped[bool] = mapped_column(Boolean)
@@ -83,9 +85,9 @@ def new_auction(created_by: str, join_code: str, item_id: str | None, title: str
 
 def new_auction_bid(auction_id: str, nickname: str, persona: str, note: str, cap: int, user_id: str | None = None,
                     guest_token_hash: str | None = None, is_demo_bot: bool = False,
-                    created_at: datetime | None = None) -> AuctionBid:
+                    created_at: datetime | None = None, strategy: str = "normal") -> AuctionBid:
     """created_at は仕込みの AI を少しずつずらして入れるときだけ渡す。"""
     now = created_at or _now()
     return AuctionBid(id=_new_id(), auction_id=auction_id, user_id=user_id, guest_token_hash=guest_token_hash,
-                      nickname=nickname, persona=persona, note=note, cap=cap, is_demo_bot=is_demo_bot,
+                      nickname=nickname, persona=persona, strategy=strategy, note=note, cap=cap, is_demo_bot=is_demo_bot,
                       created_at=now, updated_at=now)

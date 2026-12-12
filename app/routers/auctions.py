@@ -64,9 +64,9 @@ def get_auction(join_code: str, viewer: User | None = Depends(optional_user), db
 def place_bid(join_code: str, body: A.BidIn, request: Request, user: User | None = Depends(optional_user),
               db: Session = Depends(get_db)):
     bid, token, updated = auctions_service.place_bid(db, join_code, user, _client_ip(request), body.nickname, body.cap,
-                                                     body.persona, body.note, body.guest_token)
-    return A.BidOut(bid_id=bid.id, guest_token=token, nickname=bid.nickname, persona=bid.persona, cap=bid.cap,
-                    updated=updated)
+                                                     body.persona, body.note, body.guest_token, body.strategy)
+    return A.BidOut(bid_id=bid.id, guest_token=token, nickname=bid.nickname, persona=bid.persona,
+                    strategy=bid.strategy, cap=bid.cap, updated=updated)
 
 
 @router.get("/{join_code}/me", response_model=A.MeOut)

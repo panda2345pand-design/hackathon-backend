@@ -61,7 +61,7 @@
 | POST | /auctions | ✔ | `{item_id?, title, description?, image_url?, start_price, reserve_price, duration_seconds?, mode?, seed_demo_bots?}` | 201 部屋(下の「AI ライブ競り」) |
 | GET | /auctions/active | — | | `{auctions:[…]}` 開催中と直近の部屋、最大 10 件 |
 | GET | /auctions/{join_code} | 任意 | | 部屋の状態・参加者・結果(締切を過ぎていればここで締める) |
-| POST | /auctions/{join_code}/bids | guest は —、member は ✔ | `{nickname, cap, persona?, note?, guest_token?}` | `{bid_id, guest_token, nickname, persona, cap, updated}` |
+| POST | /auctions/{join_code}/bids | guest は —、member は ✔ | `{nickname, cap, persona?, strategy?, note?, guest_token?}` | `{bid_id, guest_token, nickname, persona, strategy, cap, updated}` |
 | GET | /auctions/{join_code}/me | `X-Auction-Token` か ✔ | | 自分の入札の結果 |
 | POST | /auctions/{join_code}/close-now | ✔(作った本人のみ) | | `GET /auctions/{join_code}` と同じ形 |
 | WebSocket | /ws | ✔(最初のメッセージ) | `{type:"auth", token}` | お知らせができた合図(下の「WebSocket」) |
@@ -454,7 +454,7 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 
 会場の全員がスマホで上限とキャラを 1 回入れるだけ → 締切後、大画面で AI 代理人が競り合い、上限の低い順に降りていく → 最後の 1 人が落札。
 コードは `app/routers/auctions.py` → `app/services/auctions.py`(締め処理)/ `auction_rule.py`(金額)/ `auction_ai.py`(せりふ)→ `app/repositories/auctions.py` → `app/models/auction.py`。
-テーブルは `auctions`・`auction_bids`(マイグレーション 0003。既存のテーブルには触らない)。
+テーブルは `auctions`・`auction_bids`(マイグレーション 0003。既存のテーブルには触らない)。`auction_bids.strategy`(戦略)はマイグレーション 0004 で足した(既存の行は `normal`)。
 
 ### 決め方(ヴィックリー型 = 2 番目に高い上限で決まる)
 - 下限 = max(開始価格, 最低落札価格)。下限以上の上限が 0 件なら不成立(`no_sale`)。
@@ -463,6 +463,8 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - 上限は **100 円単位だけ**受け付ける(それ以外は 422)。こうすると切り上げても「上限を偽っても得をしない」が崩れない。
   `tests/test_auction_rule.py::test_honesty_is_best_exhaustive` が ¥1,000〜¥5,000(500 円刻み)× 3 人 × 嘘の全通り × 開始・最低落札価格 4 組 = 78,732 組を総当たりし、嘘で得をする組が 0 件であることを確かめている。
 - キャラ(`persona`)は金額の計算に渡さない(せりふの口調だけ)。
+- 戦略(`strategy`:`aggressive` 攻め/`normal` ふつう/`cautious` 控えめ。2026-12-12 追加)も金額の計算に渡さない(せりふの演出だけ)。キャラとは別の項目で、組み合わせて使う。
+  `tests/test_auction_rule.py::test_strategy_does_not_change_money` と `tests/test_auctions_api.py::test_strategy_does_not_change_money_through_the_api` で、どの戦略でも勝つ人と落札額が同じことを確かめている。
 
 ### 秘密
 - **勝者の上限はどこにも返さない**。負けた人の上限は、時計が降りた価格(`events[].price`・`second_highest_cap`)として見える(競りの性質上、隠せない)。
@@ -506,8 +508,9 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - Gemini の返事は、知らない金額(3 桁以上の数字で、画面に出ている価格以外)・長すぎ・禁止語が 1 つでもあれば全部捨てて定型文にする
 
 ### `POST /auctions/{join_code}/bids`(guest は認証なし、member は認証必須)
-入力 `{nickname(1..20), cap(100円単位), persona?, note?(0..60), guest_token?}` → 200 `{bid_id, guest_token, nickname, persona, cap, updated}`
-- 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。4 種以外の `persona` は `standard`
+入力 `{nickname(1..20), cap(100円単位), persona?, strategy?, note?(0..60), guest_token?}` → 200 `{bid_id, guest_token, nickname, persona, strategy, cap, updated}`
+- 同じ `guest_token`(member は同じ会員)なら締切まで上書き(`updated: true`)。4 種以外の `persona` は `standard`。3 種以外・未指定の `strategy` は `normal`(ふつう)
+- `strategy` はせりふの演出だけに使う:Gemini には参加者ごとに戦略を渡し(攻め=序盤から強気、控えめ=手の内を見せない言い回し)、定型文では前置き(「攻めきった!」「手の内はここまで。」など)を付ける。部屋の GET の `participants[]` には出さない(手の内)。仕込みの 3 人は執事=控えめ・大阪=攻め・マニア=ふつう
 - 締切後は 409 `auction_closed`。締めと同時に届いて、締めが先に通った入札も 409 `auction_closed`(200 を返したのに結果に入らない、を起こさない。入札を書く直前に部屋の行へ書き込みをかけて、締めと順番を付ける)。
   満員(60 人。仕込みの 3 人を含む)は 409 `room_full`。同じ会員の 2 本目(同時に届いたもの)は 409 `duplicate_bid`(DB の UNIQUE `(auction_id, user_id)`)
 - ニックネーム・ひとことは、悪口と個人情報(メールアドレス・電話番号など)だけを 422 `prohibited` で弾く(出品禁止物の規則は使わない。「子猫のために!」は通る)。ひらがなの「しね」「ころす」とカタカナの「バカ」は、前後がひらがな(バカはカタカナ)なら別の言葉の一部として通す(「安いしね」「わたしね」「よしね」「バカンス」は通る。「しね」「お前しね」「しねよ」「ぶっころす」「バカヤロー」は弾く)
@@ -515,8 +518,14 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - member:未ログインは 401、部屋を作った本人は 403 `own_auction`
 
 ### `GET /auctions/{join_code}/me`(ヘッダー `X-Auction-Token: <guest_token>` か、会員の Authorization)
-`{joined, bid_id, nickname, persona, my_cap, status, won, final_price, saved_yen, dropped_at_price, can_purchase, item_id}`
+`{joined, bid_id, nickname, persona, strategy, my_cap, status, won, final_price, saved_yen, dropped_at_price, can_purchase, item_id, what_if}`
 - `saved_yen` = 自分の上限 − 落札額(勝者だけ)。`dropped_at_price` は降りた価格(負けた人だけ)
+- `what_if`(2026-12-12 追加。締めたあとだけ。締める前は null):「もし上限を別の額にしていたら」。
+  `{my_cap, won, sold, final_price, rows: [{cap, kind, pay, pay_max, is_mine}]}`。`rows` は 3〜4 行(自分の上限・その下・落札額・その上。100 円単位・安い順)。
+  `kind` は `win`(勝ち・`pay` を払う)/`lose`(負け・払いなし)/`tie`(落札額 = 2 番目の上限と同額。先に入れた人が勝ち)/`unknown`(勝った人の上限・最低落札価格しだい。勝てたら `pay`〜`pay_max` を払う)。
+  **作り方:本人がもう知っている値(自分の上限・勝ったか・落札額・結果に出ている `second_highest_cap`)だけから作る**(`auction_rule.what_if`)。ほかの人の上限と最低落札価格は渡さない。
+  そのため勝った人の上限・最低落札価格しだいの行は「境目の額」を出さず `unknown` と言う(負けた人に「¥◯◯ 以上なら勝ち」を出すと、勝った人の上限が分かるため)。
+  `tests/test_auction_what_if.py` が、言い切った行は入れ直して規則で決め直した結果と一致すること・秘密の値だけが違う世界で `what_if` が同じこと(推測できないこと)を総当たりで確かめる。部屋の GET(大画面)には出ない
 - 入札していなければ `{"joined": false, "status": …}`
 - `can_purchase`:member の部屋で落札し、商品がまだ売れていないとき true。締めたときに **承諾済みの offers(落札額)** を作ってあるので、
   既存の `POST /items/{id}/purchase` がそのまま落札額で通る(guest の部屋ではお金は動かず、offers も作らない)
