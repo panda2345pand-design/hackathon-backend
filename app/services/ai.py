@@ -369,7 +369,22 @@ SELLER_LIMIT_WORDS = HOLD_WORDS + _LIMIT_WORDS + ("下限", "最低", "底値", 
 # 買い手:どの往復でも言わない(「予算は◯◯まで」「◯◯が上限」)
 BUYER_LIMIT_WORDS = _LIMIT_WORDS + ("上限", "予算", "最高で")
 # 買い手:限度(上限の手前)に着いて動けず、そのあとも上がらない往復でだけ言ってよい(「これ以上は出せません」もここ)
-BUYER_HOLD_WORDS = HOLD_WORDS + ("出せ", "上げられ")
+BUYER_HOLD_WORDS = HOLD_WORDS + ("出せ", "上げられ", "払え")
+
+# 金額のすぐ後ろに「まで」「より下」「以下」など、その金額を境目にする言い方(「¥21,600まで出すから」「¥23,700まで上げてみますね」
+# 「¥27,600まで下げて」「2万円まで」「¥27,600より下は」「¥27,600以下には」)。
+# 2026-12-12 の本物の Gemini(キャラ付き)が、金額を動かした往復でこう書いて検査を通った。「¥◯◯まで」は、その金額が自分の限度だと読めるので、
+# 売り手・買い手のどちらも、どの往復でも使わない。言葉の一覧(「まで出す」など)にしないのは、動詞の言いかえ(出す・払う・上げる・粘る…)を
+# 数えきれないため。金額のすぐ後ろだけを見るので、「¥28,600に下げて」「上げて¥4,000で」「前回より高い¥4,000で」のようなふつうの申し出は弾かない
+# (「より高」「より安」「無理」を言葉の一覧に入れると「前回より安く¥4,500で」まで弾いた。Codex のレビュー)。
+# ¥ も「円」も無い 3 桁以上の数字も見る(_tidy はその往復の金額と同じ数字だけを ¥ の形に直し、ほかの数字は _other_amounts が弾く)
+_AMOUNT_UP_TO = re.compile(r"(?:¥\s?[0-9][0-9,]*|[0-9][0-9,.]*\s*万?\s*円|万\s*円?|千\s*円?|[0-9][0-9,]{2,})\s*"
+                           r"(?:まで|迄|より(?:下|安|上|高)|以下|以上|未満)")
+
+
+def _says_limit(text: str, words: tuple[str, ...]) -> bool:
+    """限度を言う・ほのめかす言い方が入っているか:言葉の一覧(words)か、金額のすぐ後ろの「まで」「より下」など(_AMOUNT_UP_TO)。"""
+    return _says(text, words) or _AMOUNT_UP_TO.search(unicodedata.normalize("NFKC", text)) is not None
 
 
 # 「間を取って」:直前の両者の提示額の真ん中でなければ使わない(本物の Gemini が、真ん中でない金額に「間を取って」と付けた)
@@ -405,6 +420,7 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
     - 売り手のせりふに、自分がどこまで下げられるかを言う・ほのめかす言い方が入っている(SELLER_LIMIT_WORDS。どの往復でも。
       「これ以上は難しい」と言ったあとで、最後の往復で下げて合意することがある。「◯◯まで下げられます」は、本当の最低価格と違えば嘘になる)
     - 買い手のせりふに、自分がいくらまで出せるかを言う・ほのめかす言い方が入っている(BUYER_LIMIT_WORDS。どの往復でも)
+    - どちらかのせりふで、金額のすぐ後ろに「まで」が付いている(_AMOUNT_UP_TO。「¥21,600まで出すから」。どの往復でも)
     - 買い手のせりふに「これ以上は難しい」の仲間(BUYER_HOLD_WORDS)が入っている。ただし、限度に着いて同じ金額をくり返し、
       そのあとも金額が上がらない往復だけは通す(_buyer_goes_up_later)
     - 「間を取って」の仲間(MIDDLE_WORDS)が、直前の両者の提示額の真ん中でない金額に付いている(_middle_ok)
@@ -430,7 +446,7 @@ def _valid_messages(data: dict | None, rounds: list[dict], agreed_price: int | N
             return None
         if (not buyer_moved and STEP_WORD in buyer) or (not seller_moved and STEP_WORD in seller):
             return None
-        if _says(seller, SELLER_LIMIT_WORDS) or _says(buyer, BUYER_LIMIT_WORDS):
+        if _says_limit(seller, SELLER_LIMIT_WORDS) or _says_limit(buyer, BUYER_LIMIT_WORDS):
             return None
         if _says(buyer, BUYER_HOLD_WORDS) and (buyer_moved or _buyer_goes_up_later(rounds, i)):
             return None
@@ -761,6 +777,8 @@ def persona_negotiation_messages(title: str, rounds: list[dict], outcome: str, a
         "「前の往復より上げた」「前の往復より下げた」と書かれた側は、金額を動かして歩み寄ったことが分かる言い方にする。"
         "「前の往復より上げた」「前の往復より下げた」と書かれた側のせりふには、「上げて」「下げて」「歩み寄って」のように、"
         "前の往復から金額を動かしたことがはっきり分かる言葉を必ず入れる(金額だけを言うせりふにしない)。"
+        "金額のすぐ後ろに「まで」を付けない(「◯◯まで上げます」「◯◯まで出します」「◯◯まで下げます」は、その金額が限度だと読める。"
+        "「上げて◯◯でいかがでしょうか」「◯◯に下げて」のように書く)。"
         "「奮発」「全力」「手を打って」「目一杯」のように、その金額が限度の近くだと匂わせる言い方はさせない。"
         "「間を取って」は、その金額が直前の 2 人の提示額のちょうど真ん中のときだけ使う。"
         "「前の往復と同じ」と書かれた側は、同じ金額をもう一度お願いする言い方にする。"

@@ -182,3 +182,38 @@ def test_strategy_goes_to_gemini_as_tone_only(monkeypatch):
     lines = {e["bid_id"]: e["line"] for e in events if e["kind"] in ("drop", "sold")}
     assert lines["b1"].startswith("攻めきった!") and lines["b3"].startswith("手の内はここまで。")
     assert not lines["b2"].startswith(("攻めきった", "手の内", "狙いどおり", "静かに"))  # 選ばなければふつう(前置きなし)
+
+
+def test_winner_line_or_commentary_hinting_the_winner_could_pay_more_falls_back(monkeypatch):
+    """落札した人の上限は、だれにも見せない。落札のひとこと・実況で「¥◯◯まで出すつもりだった」「まだ出せた」「余裕」と言ったら定型文。
+    降りた人のひとことは、降りた価格が画面に出るので、ここでは見ない。実況の「¥◯◯まで競り上がった」はふつうの言い方なので通す。"""
+    r = _result()
+    sold_i = next(i for i, e in enumerate(r["events"]) if e["kind"] == "sold")
+    final = f"{r['final_price']:,}円"
+    for sold_line, commentary, ok in [
+        ("やったで、落札や", f"{final}まで競り上がりました", True),
+        (f"{final}まで出すつもりやったで", "おめでとう", False),
+        ("まだまだ出せたけど落札や", "おめでとう", False),
+        ("落札や、余裕やったわ", "おめでとう", False),
+        ("やったで、落札や", "ふうたさんはまだ払える余裕がありそう", False),
+        ("やったで、落札や", "ふうたさんの予算にはまだ余裕", False),
+    ]:
+        def answer(_, sold_line=sold_line, commentary=commentary):
+            return {"lines": [{"i": i, "line": sold_line if i == sold_i else "ええ勝負やった"} for i in _speaking(_result())],
+                    "commentary": [commentary, "おめでとう"]}
+        assert (_lines(monkeypatch, answer)[1][2] == "gemini") is ok, (sold_line, commentary)
+
+
+def test_new_persona_and_strategy_combine_in_fallback_lines():
+    """キャラ(新 6 種を含む 10 種)と戦略(3 種)は別の項目で、組み合わせても両方が効く。定型文は戦略の前置き + キャラの口調。"""
+    bids = [R.Bid("b1", "たかし", "kyoto", 4400, 1), R.Bid("b2", "ふうた", "neko", 8700, 2),
+            R.Bid("b3", "みさき", "samurai", 6200, 3)]
+    r = R.run(bids, 3000, 3700)
+    events, _, source = auction_ai.fallback_auction_lines(
+        "カメラ", r["events"], r["outcome"], r["final_price"], r["winner_nickname"],
+        strategies={"b1": "aggressive", "b2": "cautious", "b3": "normal"})
+    lines = {e["bid_id"]: e["line"] for e in events if e["kind"] in ("drop", "sold")}
+    assert source == "fallback"
+    assert lines["b1"].startswith("攻めきった!") and lines["b1"].removeprefix("攻めきった!") in auction_ai.DROP_LINES["kyoto"]
+    assert lines["b2"] == "静かに、いただきます。" + auction_ai.SOLD_LINES["neko"]
+    assert lines["b3"] in auction_ai.DROP_LINES["samurai"]  # ふつうは前置きなし
