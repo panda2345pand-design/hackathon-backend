@@ -85,7 +85,8 @@ GENRES: tuple[Genre, ...] = (
                   "skate", "skateboard", "streetwear", "snapback", "bape", "off-white", "ストリート", "スニーカー", "スケボー")),
     Genre("wa",
           strong=("kimono", "yukata", "matcha", "sake", "bonsai", "origami", "furoshiki", "noren", "chopsticks", "samurai",
-                  "yojimbo", "geisha", "kokeshi", "daruma", "tenugui", "washi", "fujin", "raijin", "着物", "浴衣", "陶器", "漆",
+                  "yojimbo", "geisha", "kokeshi", "daruma", "tenugui", "washi", "fujin", "raijin", "着物", "浴衣", "漆器",
+                  "有田焼", "九谷焼", "美濃焼", "益子焼", "信楽焼", "備前焼", "萩焼", "波佐見焼", "南部鉄器",
                   "手ぬぐい", "風呂敷", "抹茶", "茶器", "こけし", "和柄", "和風"),
           weak=("japanese", "japan", "tea set", "teapot"),
           weak_categories=("Home", "Handmade", "Arts & Crafts", "Women", "Men")),
@@ -236,12 +237,16 @@ def _field(block: str, label: str) -> str:
 
 def _parse_trends(text: str) -> list[dict]:
     """決まった形の文章から、流行を最大3つ読む。block は、出典と文を結び付けるために元の文章のまま持つ。"""
+    text = text or ""
+    starts = [m.start() for m in _BLOCK.finditer(text)][:4]
     out = []
-    for block in _BLOCK.split(text or "")[1:4]:
+    for n, start in enumerate(starts[:3]):
+        end = starts[n + 1] if n + 1 < len(starts) else len(text)
+        block = text[start:end]
         title, lead = _field(block, "名前")[:20], _field(block, "説明")[:120]
         words = [w.strip()[:30] for w in re.split(r"[、,,]", _field(block, "言葉")) if w.strip()][:8]
         if title and words:
-            out.append({"title": title, "lead": lead, "words": words, "block": block})
+            out.append({"title": title, "lead": lead, "words": words, "block": block, "span": (start, end)})
     return out
 
 
@@ -258,16 +263,25 @@ def _chunks(response) -> list[dict]:
     return []
 
 
-def _supports(response) -> list[tuple[str, list[int]]]:
-    """(根拠のある文, その文の出典の番号の並び)。"""
+def _supports(response) -> list[tuple[str, list[int], int | None]]:
+    """(根拠のある文, その文の出典の番号の並び, 回答の文章の中の位置(文字の番号。分からなければ None))。
+    segment の start_index は回答の文章の中のバイトの位置。位置の文字が segment の文と合うときだけ使う
+    (同じ文が2つの流行に出てきたとき、どちらの流行の文かを位置で見分けるため)。"""
+    full = (getattr(response, "text", None) or "").encode("utf-8")
     out = []
     for c in getattr(response, "candidates", None) or []:
         meta = getattr(c, "grounding_metadata", None)
         for sp in getattr(meta, "grounding_supports", None) or []:
-            text = getattr(getattr(sp, "segment", None), "text", None) or ""
+            seg = getattr(sp, "segment", None)
+            text = getattr(seg, "text", None) or ""
             idx = list(getattr(sp, "grounding_chunk_indices", None) or [])
-            if text.strip() and idx:
-                out.append((text.strip(), idx))
+            if not (text.strip() and idx):
+                continue
+            pos = None
+            b = getattr(seg, "start_index", None)
+            if isinstance(b, int) and full[b:b + len(text.encode("utf-8"))].decode("utf-8", "ignore") == text:
+                pos = len(full[:b].decode("utf-8", "ignore"))
+            out.append((text.strip(), idx, pos))
         break
     return out
 
@@ -293,25 +307,45 @@ def _search_entry_html(response) -> str | None:
     return None
 
 
-def _attach_sources(trends: list[dict], chunks: list[dict], supports: list[tuple[str, list[int]]]) -> None:
-    """流行ごとに、その説明の文を支える出典だけを付ける。出典が1つも無い流行は、説明の文(事実の言い切り)を消す。"""
+def _attach_sources(trends: list[dict], chunks: list[dict], supports: list[tuple[str, list[int], int | None]]) -> None:
+    """流行ごとに、その流行の文(block の中の文)を支える出典だけを付ける。
+    説明は、出典に結び付いた文だけを残す(「フリマでも需要が高まっています」のような推測の文は落とす)。
+    出典が1つも無い流行は、説明の文(事実の言い切り)を出さない。"""
     for t in trends:
+        lo, hi = t.get("span", (None, None))
+        own = [(text, ids) for text, ids, pos in supports
+               if (lo <= pos < hi if pos is not None and lo is not None else _norm(text) and _norm(text) in _norm(t["block"]))]
+        kept = [x for x in _sentences(t["lead"]) if _supporting(x, own)]
         idx: list[int] = []
-        for text, ids in supports:
-            if text in t["block"] or (t["lead"] and text in t["lead"]):
-                idx += [i for i in ids if i not in idx]
+        for x in kept:
+            for i in _supporting(x, own):
+                if i not in idx:
+                    idx.append(i)
         t["sources"] = [chunks[i] for i in idx if 0 <= i < len(chunks) and chunks[i]["uri"]][:4]
-        # 説明の文は、出典に結び付いた文だけを残す(「フリマでも需要が高まっています」のような推測の文は落とす)
-        t["lead"] = "".join(x for x in _sentences(t["lead"]) if _supported(x, supports)) if t["sources"] else ""
+        t["lead"] = "".join(kept) if t["sources"] else ""
 
 
 def _sentences(text: str) -> list[str]:
     return [x for x in re.findall(r"[^。!?!?]+[。!?!?]?", text or "") if x.strip()]
 
 
-def _supported(sentence: str, supports: list[tuple[str, list[int]]]) -> bool:
-    core = sentence.strip().rstrip("。!?!?")
-    return bool(core) and any(core in text or text.rstrip("。!?!?") in core for text, _ in supports)
+def _norm(text: str) -> str:
+    """比べるための形:前の「説明:」と、空白・文の終わりの記号を外す。"""
+    text = re.sub(r"^\s*説明\s*[::]\s*", "", text or "")
+    return re.sub(r"[\s。!?!?]+", "", text)
+
+
+def _supporting(sentence: str, supports: list[tuple[str, list[int]]]) -> list[int]:
+    """文全体が、出典に結び付いた範囲(segment)の中に入っているときだけ、その出典の番号を返す。
+    segment が文の一部しか覆っていないとき(文の残りに根拠が無い)は、その文を出典つきと見なさない。"""
+    core = _norm(sentence)
+    out: list[int] = []
+    if not core:
+        return out
+    for text, ids in supports:
+        if core in _norm(text):
+            out += [i for i in ids if i not in out]
+    return out
 
 
 def research_trends(now: datetime | None = None) -> list[dict]:

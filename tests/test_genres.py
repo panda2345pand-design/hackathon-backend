@@ -11,7 +11,7 @@ def test_classify_uses_title_then_description():
     assert cls["kawaii"] == {"source": "title", "word": "plush"}  # 強い言葉が先
     cls = G.classify("Teapot", "昭和の陶器の急須", "Home")
     assert cls["retro"] == {"source": "description", "word": "昭和"}
-    assert cls["wa"]["word"] in ("teapot", "陶器")
+    assert cls["wa"]["word"] == "teapot"
 
 
 def test_english_words_match_whole_words_only():
@@ -41,6 +41,7 @@ MISSES = [
     ("Suicide Squad King Shark TPB. DC Comics", "", "Books", "study"),  # 本のカテゴリというだけ
     ("HP 61XL Tri-Color & Black Ink Cartridges", "", "Office", "study"),
     ("KitchenAid 5-Quart Ceramic Bowl in Confetti Sprinkle", "", "Home", "minimal"),
+    ("小鉢 5 枚セット", "白い陶器の小鉢です。", "Home", "wa"),  # 「陶器」だけでは和ものと言えない(Codex の指摘)
     ("Monstera Albo", "", "Garden & Outdoor", "outdoor"),  # 観葉植物(ガーデンのカテゴリというだけ)
 ]
 
@@ -109,10 +110,19 @@ TREND_TEXT = """【1】名前: フィルムカメラ
 """
 
 
+def _byte(text, seg, nth=0):
+    """seg が text の中で nth 番目に出てくる位置(バイト)。Gemini の segment.start_index と同じ数え方"""
+    pos = -1
+    for _ in range(nth + 1):
+        pos = text.find(seg, pos + 1)
+    return len(text[:pos].encode("utf-8")) if pos >= 0 else None
+
+
 def _resp(text, chunks, supports, queries=("2026年12月 トレンド",)):
     meta = SimpleNamespace(
         grounding_chunks=[SimpleNamespace(web=SimpleNamespace(uri=u, title=t, domain=t)) for t, u in chunks],
-        grounding_supports=[SimpleNamespace(segment=SimpleNamespace(text=seg), grounding_chunk_indices=idx) for seg, idx in supports],
+        grounding_supports=[SimpleNamespace(segment=SimpleNamespace(text=seg, start_index=_byte(text, seg, sp[2] if len(sp) > 2 else 0)),
+                                            grounding_chunk_indices=sp[1]) for sp in supports for seg in [sp[0]]],
         web_search_queries=list(queries),
         search_entry_point=SimpleNamespace(rendered_content="<div>chips</div>"))
     return SimpleNamespace(text=text, candidates=[SimpleNamespace(grounding_metadata=meta)])
@@ -135,6 +145,25 @@ def test_trend_sources_are_attached_per_trend_and_unsourced_lead_is_dropped():
     assert trends[0]["lead"].startswith("若い人")
     assert trends[1]["sources"] == [] and trends[1]["lead"] == ""
     assert G._search_entry_html(r) == "<div>chips</div>"
+
+
+def test_partial_segment_and_other_trends_supports_do_not_back_a_sentence():
+    """segment が文の一部しか覆っていないときと、別の流行の文の出典は、根拠にしない(Codex の指摘)。"""
+    text = ("【1】名前: A\n説明: Aが発売された。\n言葉: a、エー\n"
+            "【2】名前: B\n説明: Bが1位になり、フリマでも高値で売れている。\n言葉: b、ビー\n")
+    r = _resp(text, [("a.example", "https://a.example/1"), ("b.example", "https://b.example/1")],
+              [("説明: Aが発売された", [0]), ("Bが1位になり", [1])])
+    trends = G._parse_trends(r.text)
+    G._attach_sources(trends, G._chunks(r), G._supports(r))
+    assert trends[0]["lead"] == "Aが発売された。" and [s["uri"] for s in trends[0]["sources"]] == ["https://a.example/1"]
+    assert trends[1]["lead"] == "" and trends[1]["sources"] == []
+    # 同じ文が2つの流行に出てきても、出典は segment の位置にある流行にだけ付ける
+    text2 = "【1】名前: A\n説明: Aが発売された。\n言葉: a\n【2】名前: B\n説明: Aが発売された。\n言葉: b\n"
+    r2 = _resp(text2, [("a.example", "https://a.example/1")], [("説明: Aが発売された", [0], 0)])
+    t2 = G._parse_trends(r2.text)
+    G._attach_sources(t2, G._chunks(r2), G._supports(r2))
+    assert t2[0]["sources"] and t2[0]["lead"] == "Aが発売された。"
+    assert t2[1]["sources"] == [] and t2[1]["lead"] == ""
 
 
 def test_only_supported_sentences_stay_in_the_lead():
