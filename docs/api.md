@@ -732,3 +732,30 @@ REST の API は何も変えていない。WebSocket が使えなくても、画
 - `mixed_warning`:いちばん高い品がいちばん安い品の 4 倍以上なら true(そのときだけ `mixed_note` に文、false なら null)
 - 割引の率と 4 倍の線は、データで決めた値ではない(変えてよい)
 - テスト:`tests/test_bundle_rule.py`、`tests/test_ai_appraisal.py`
+
+## ジャンル特集と期間限定の特集(2026-12-12)
+
+常設の 10 ジャンル(`kawaii` `retro` `outdoor` `oshi` `study` `minimal` `street` `wa` `gadget` `furugi`)は、
+商品名 → 説明 → カテゴリの順に、ジャンルごとの言葉が出てくるかで分ける(`app/services/genres.py`。Gemini は呼ばない)。
+1 つの商品が複数のジャンルに入ってよい。根拠は `genre_reason: {"source": "title"|"description"|"category"|"feature", "word": "…"}`。
+
+期間限定の特集は 2 種類。どちらも `starts_on`〜`ends_on`(日本時間の日付、両端をふくむ)のあいだだけ一覧に出る。
+- `kind: "season"`:季節の定義(年末の大掃除・冬のギフト・新生活・夏フェス)。毎年同じ期間。
+- `kind: "trend"`:Gemini に Google 検索(根拠づけ)で今の流行を調べさせたもの。調べた日から 7 日。半日ごとに裏で作り直す。
+  出典の URL(`sources`)か、Gemini が実際に検索した言葉(`queries`)のどちらも無い回は作らない。Gemini 未接続なら出さない。
+
+### `GET /genres`(認証なし)
+```json
+{"genres": [{"slug": "kawaii", "count": 12}, …10 件],
+ "limited": [{"id": "trend-20261212-0", "kind": "trend", "title": "…", "lead": "…", "starts_on": "2026-12-12", "ends_on": "2026-12-19",
+              "words": ["…"], "basis": "AI(Gemini)が Google 検索で調べた流行", "sources": [{"title": "…", "uri": "…"}],
+              "queries": ["…"], "researched_at": "2026-12-12T14:33+09:00", "count": 3}],
+ "trend_status": "ready" | "pending" | "unavailable"}
+```
+`pending` = いま裏で調べている(初回は 20〜30 秒)。少しあとで読み直すと `limited` に流行の特集が入る。
+
+### `GET /genres/{slug}/items?limit=&offset=`(認証なし)
+`{"items": [ItemSummary + "genre_reason"], "total": n}`。知らない slug は 404 `genre_not_found`。
+
+### `GET /features/{id}/items?limit=&offset=`(認証なし)
+`{"items": [...], "total": n, "feature": {期間限定の特集 1 件}}`。期間が終わった・知らない id は 404 `feature_not_found`。
