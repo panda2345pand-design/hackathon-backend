@@ -387,11 +387,14 @@ def test_fingerprint_changes_with_the_rule(monkeypatch):
     """規則の指紋:同じ規則なら同じ。規則の数字のどれを変えても、計算の中身を変えても、変わる。"""
     base = negotiation_rule.fingerprint()
     assert base == negotiation_rule.fingerprint() and len(base) == 16
-    assert negotiation_rule.constants() == {"rounds": 4, "start_percent": 70, "buyer_start_share": [0.7, 0.9], "buyer_reach": 0.6,
+    paces = {"quick": {"label": "早くまとめる", "buyer_reach": 0.85, "settle_share": [0.35, 0.95]},
+             "balanced": {"label": "バランス", "buyer_reach": 0.6, "settle_share": [0.15, 0.85]}}
+    assert negotiation_rule.constants() == {"rounds": 4, "paces": paces, "start_percent": 70, "buyer_start_share": [0.7, 0.9], "buyer_reach": 0.6,
                                             "unit": 100, "seller_last_step": [0.6, 0.9], "settle_share": [0.15, 0.85]}
     changes = [("START_PERCENT", 60), ("BUYER_START_SHARE", (0.5, 0.6)), ("BUYER_REACH", 1.0), ("SELLER_LAST_STEP_MIN", 0.5),
                ("SELLER_LAST_STEP_MAX", 0.95), ("UNIT", 10), ("SETTLE_SHARE", (0.4, 0.6)),
-               ("settle_price", lambda floor, ceiling, share: ceiling)]
+               ("settle_price", lambda floor, ceiling, share: ceiling),
+               ("PACES", {**negotiation_rule.PACES, "quick": {"label": "早くまとめる", "buyer_reach": 0.9, "settle_share": (0.35, 0.95)}})]
     for name, value in changes:
         monkeypatch.setattr(negotiation_rule, name, value)
         assert negotiation_rule.fingerprint() != base, name

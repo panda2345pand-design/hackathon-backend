@@ -47,16 +47,20 @@ def _item_open_for(db: Session, buyer: User, item_id: str) -> Item:
     return item
 
 
-def run(db: Session, buyer: User, item_id: str, max_price: int, persona: str = ai.STANDARD) -> Negotiation:
+def run(db: Session, buyer: User, item_id: str, max_price: int, persona: str = ai.STANDARD,
+        pace: str = negotiation_rule.BALANCED) -> Negotiation:
     """AI 同士の価格交渉を 1 回行い、記録を返す。合意したら、承諾済みの交渉(offers)を作る → 既存の購入がその金額で通る。
     persona(買い手 AI のキャラ)は、せりふの口調にだけ使う。規則(negotiation_rule.negotiate)には渡さないので、
-    どのキャラを選んでも、提示額・合意額・成立するかは同じ(tests/test_auto_negotiation.py で確かめている)。"""
+    どのキャラを選んでも、提示額・合意額・成立するかは同じ(tests/test_auto_negotiation.py で確かめている)。
+    pace(進め方)は買い手が選ぶ計算の決まりの違いで、規則に渡す(買い手の AI の上げ方と、最後の往復の金額の位置の範囲が変わる)。
+    キャラと違って金額は変わるが、決めるのは公開している規則で、Gemini ではない。"""
     item = _item_open_for(db, buyer, item_id)
     title, list_price = item.title, item.price
     # 歩み寄る幅を決める乱数の種は、サーバーだけが作る予測できない値にする(negotiation_rule.new_seed)。どこにも保存せず、返さない。
     # はじめは「商品 id:買い手 id:何回目か」から作っていた。どれも買い手が知っている値なので、買い手が手元で同じ乱数を作り、
     # 返ってきた提示額と合う最低価格を探せば、最低価格を言い当てられた(2026-12-07 のレビューで見つかり、直した)
-    result = negotiation_rule.negotiate(list_price, item.min_price, max_price, seed=negotiation_rule.new_seed())
+    result = negotiation_rule.negotiate(list_price, item.min_price, max_price, seed=negotiation_rule.new_seed(),
+                                       pace=pace)
 
     # ここまでは読み取りだけ。Gemini の返事を待つ数秒のあいだ DB のトランザクションを開けたままにしないよう、いったん閉じる。
     # 開けたままだと、待っている間に商品が売れても気づけない(MySQL は、トランザクションを始めた時点の内容を見せ続ける)

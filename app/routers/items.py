@@ -30,12 +30,12 @@ def _detail(db: Session, item, viewer: User | None) -> S.ItemDetail:
     return S.to_detail(item, likes_repo.count(db, item.id), liked, label, label_ja, show_min_price=is_seller)
 
 
-def _negotiation(n, viewer: User, persona: str = ai.STANDARD) -> S.NegotiationOut:
+def _negotiation(n, viewer: User, persona: str = ai.STANDARD, pace: str = negotiation_rule.BALANCED) -> S.NegotiationOut:
     """交渉の記録を JSON の形にする。買い手の上限(max_price)は買い手本人にだけ返す。
     Gemini に渡す項目・渡さない項目の名前(ai_inputs)は、買い手にも出品者にも同じものを返す(金額は入っていない)。
-    persona は、交渉したその場の返り値にだけ入れる(DB には保存しない)。"""
+    persona・pace(進め方)は、交渉したその場の返り値にだけ入れる(DB には保存しない)。"""
     return S.to_negotiation(n, show_max_price=n.buyer_id == viewer.id, rule=negotiation_rule.rule_text(),
-                            ai_inputs=ai.negotiation_inputs(), persona=persona)
+                            ai_inputs=ai.negotiation_inputs(), persona=persona, pace=pace)
 
 
 @router.get("/categories")
@@ -85,7 +85,8 @@ def set_min_price(item_id: str, body: S.MinPriceIn, user: User = Depends(current
 
 @router.post("/items/{item_id}/auto-negotiate", response_model=S.NegotiationOut)
 def auto_negotiate(item_id: str, body: S.AutoNegotiateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return _negotiation(auto_negotiation.run(db, user, item_id, body.max_price, body.persona), user, body.persona)
+    return _negotiation(auto_negotiation.run(db, user, item_id, body.max_price, body.persona, body.pace), user, body.persona,
+                        body.pace)
 
 
 @router.get("/items/{item_id}/negotiations")

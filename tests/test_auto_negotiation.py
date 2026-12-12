@@ -101,8 +101,8 @@ def test_agreed_then_purchase_at_agreed_price(client, users):
     # 2 人の得の合計(上限 − 最低価格)や分け方の割合は入れない(上限を知っている買い手が、最低価格を引き算で出せる)
     # persona(買い手 AI のキャラ。口調だけ)は 2026-12-12 に足した。省略したときは standard
     assert set(n) == {"id", "item_id", "outcome", "agreed_price", "list_price", "max_price", "rounds", "offer_id", "source", "rule",
-                      "ai_inputs", "created_at", "buyer", "persona"}
-    assert n["persona"] == "standard"
+                      "ai_inputs", "created_at", "buyer", "persona", "pace"}
+    assert n["persona"] == "standard" and n["pace"] == "balanced"
     assert set(n["rounds"][0]) == {"round", "buyer_offer", "buyer_message", "seller_ask", "seller_message"}
 
     # 合意と同時に、承諾済みの交渉(offers)が合意額で作られている
@@ -251,7 +251,7 @@ def test_gemini_messages_are_used_and_the_prompt_has_no_limits(client, users, mo
     rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate([(3800, 4800), (4000, 4500), (4300, 4300)])]
     # 歩み寄る幅は交渉ごとに変わるので、このテストでは規則の結果を固定する(見たいのは Gemini とのやりとり)
     monkeypatch.setattr(negotiation_rule, "negotiate",
-                        lambda price, floor, max_price, seed: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
+                        lambda price, floor, max_price, seed, pace=None: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
 
     def fake_ask(prompt, **_):
         prompts.append(prompt)
@@ -313,7 +313,7 @@ def _slow_gemini(monkeypatch, client, users, seconds, give_up):
     テストを速くするため、あきらめるまでの時間は give_up 秒に縮める。返り値は (商品, 規則が決めた往復)。"""
     rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate([(3800, 4800), (4000, 4500), (4300, 4300)])]
     monkeypatch.setattr(negotiation_rule, "negotiate",
-                        lambda price, floor, max_price, seed: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
+                        lambda price, floor, max_price, seed, pace=None: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
     item = _create(client, users)  # 出品時の禁止物チェックも Gemini を使うので、出品してから差し替える
 
     def generate(prompt):
@@ -690,7 +690,7 @@ def test_buyer_cannot_replay_the_negotiation_to_find_the_floor(client, users):
 def test_seed_is_made_by_the_server_and_never_repeats(client, users, monkeypatch):
     """乱数の種はサーバーだけが作る。商品・買い手の id を含まず、同じ人がやり直しても毎回ちがう。"""
     seeds, real = [], negotiation_rule.negotiate
-    monkeypatch.setattr(negotiation_rule, "negotiate", lambda p, f, m, seed: seeds.append(seed) or real(p, f, m, seed))
+    monkeypatch.setattr(negotiation_rule, "negotiate", lambda p, f, m, seed, pace=None: seeds.append(seed) or real(p, f, m, seed, pace))
     item = _create(client, users)
     ids = [item["id"]] + [client.get("/me", headers=users[name]).json()["id"] for name in ("bob", "carol")]
     _negotiate(client, users["bob"], item["id"], 3000)
@@ -854,9 +854,10 @@ def test_persona_never_changes_a_single_yen(client, users, monkeypatch):
     assert seen_outcomes == {"agreed", "no_deal"}
     assert len(calls) == len(cases) * len(PERSONAS)
     for args, kwargs in calls:
-        assert len(args) + len(kwargs) == 4 and set(kwargs) <= {"seed"}
+        # 進め方(pace)は 2026-12-12 に足した。キャラとは別の、買い手が選ぶ計算の決まり。キャラを変えても pace は同じ値で渡る
+        assert len(args) + len(kwargs) == 5 and set(kwargs) <= {"seed", "pace"} and kwargs["pace"] == "balanced"
         assert not any(isinstance(a, str) and a in PERSONAS for a in (*args, *kwargs.values()))
-    assert list(inspect.signature(negotiation_rule.negotiate).parameters) == ["price", "floor", "max_price", "seed"]
+    assert list(inspect.signature(negotiation_rule.negotiate).parameters) == ["price", "floor", "max_price", "seed", "pace"]
 
 
 def test_persona_omitted_or_unknown_is_exactly_the_old_behavior(client, users, monkeypatch):
@@ -922,7 +923,7 @@ def test_persona_gemini_lines_get_the_same_checks(client, users, monkeypatch):
     """キャラの口調で Gemini が書いたせりふも、検査は standard と同じ。上限をほのめかしたら使わず、そのキャラの定型文にする。"""
     rounds = [{"round": i + 1, "buyer_offer": b, "seller_ask": s} for i, (b, s) in enumerate([(3800, 4800), (4000, 4500), (4300, 4300)])]
     monkeypatch.setattr(negotiation_rule, "negotiate",
-                        lambda price, floor, max_price, seed: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
+                        lambda price, floor, max_price, seed, pace=None: {"outcome": "agreed", "agreed_price": 4300, "rounds": rounds})
     item = _create(client, users)
     monkeypatch.setattr(ai, "_ask_json", lambda prompt, **_: _gemini_answer(rounds, buyer="ほな{b}円でどうやろ。"))
     n = _negotiate_as(client, users["bob"], item["id"], 4500, "osaka").json()

@@ -32,6 +32,14 @@ class AutoNegotiateIn(BaseModel):
     max_price: int = Field(ge=1, le=9_999_999)
     # 買い手 AI のキャラ(口調だけ。金額は変わらない)。standard / osaka / butler / direct。省略・知らない値は standard
     persona: str = Field(default="standard")
+    # 進め方(買い手の AI の上げ方と、最後の往復の金額の位置の範囲が変わる)。quick / balanced / patient。省略・知らない値は balanced
+    pace: str = Field(default="balanced")
+
+    @field_validator("pace", mode="before")
+    @classmethod
+    def _known_pace(cls, v):
+        from app.services.negotiation_rule import normalize_pace
+        return normalize_pace(v)
 
     @field_validator("persona", mode="before")
     @classmethod
@@ -46,6 +54,13 @@ class NegotiationPreviewIn(BaseModel):
     list_price: int = Field(ge=1, le=9_999_999, strict=True)
     min_price: int = Field(ge=1, le=9_999_999, strict=True)
     max_price: int = Field(ge=1, le=9_999_999, strict=True)
+    pace: str = Field(default="balanced")  # 進め方。省略・知らない値は balanced
+
+    @field_validator("pace", mode="before")
+    @classmethod
+    def _known_pace(cls, v):
+        from app.services.negotiation_rule import normalize_pace
+        return normalize_pace(v)
 
 
 class OfferIn(BaseModel):
@@ -179,6 +194,8 @@ class NegotiationOut(BaseModel):
     buyer: UserRef
     # 買い手 AI のキャラ。POST /auto-negotiate の返り値だけに入れた値が入る。DB には保存しないので、一覧(GET)ではいつも standard
     persona: str = "standard"
+    # 買い手が選んだ進め方。persona と同じく POST /auto-negotiate の返り値だけ(DB には保存しない。一覧ではいつも balanced)
+    pace: str = "balanced"
 
 
 class NegotiationPreviewOut(BaseModel):
@@ -190,6 +207,7 @@ class NegotiationPreviewOut(BaseModel):
     source: str  # せりふの出どころ。試し台はいつも fallback(Gemini を呼ばない)
     rule: str
     ai_inputs: NegotiationAiInputs  # 本番の交渉で Gemini に渡す項目の名前(試し台そのものは Gemini を呼ばない)
+    pace: str = "balanced"  # 試した進め方
 
 
 class ImageOut(BaseModel):
@@ -237,13 +255,14 @@ def to_offer(o: Offer) -> OfferOut:
                     amount=o.amount, message=o.message, ai_comment=o.ai_comment, status=o.status, created_at=o.created_at)
 
 
-def to_negotiation(n: Negotiation, show_max_price: bool, rule: str, ai_inputs: dict, persona: str = "standard") -> NegotiationOut:
+def to_negotiation(n: Negotiation, show_max_price: bool, rule: str, ai_inputs: dict, persona: str = "standard",
+                   pace: str = "balanced") -> NegotiationOut:
     """show_max_price は、読んでいるのが買い手本人のときだけ True にする(出品者には上限を見せない)。
     ai_inputs は、Gemini に渡す項目・渡さない項目の名前(金額は入っていない。だれが読んでも同じ)。"""
     return NegotiationOut(id=n.id, item_id=n.item_id, outcome=n.outcome, agreed_price=n.agreed_price, list_price=n.list_price,
                           max_price=n.max_price if show_max_price else None, rounds=json.loads(n.rounds),
                           offer_id=n.offer_id, source=n.source, rule=rule, ai_inputs=ai_inputs, created_at=n.created_at,
-                          buyer=UserRef(id=n.buyer.id, name=n.buyer.name), persona=persona)
+                          buyer=UserRef(id=n.buyer.id, name=n.buyer.name), persona=persona, pace=pace)
 
 
 def to_notification(n: Notification) -> NotificationOut:
