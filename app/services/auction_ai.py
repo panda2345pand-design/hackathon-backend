@@ -32,7 +32,10 @@ LINE_NG_WORDS = ("上限", "最低落札", "サクラ", "さくら", "仕込み"
 # 落札した人の上限は、だれにも見せない(降りた人は降りた価格が画面に出る)。落札のひとこと・実況で、落札した人が
 # もっと出せた・その金額まで出すつもりだった、と読める言い方(2026-12-12。1 対 1 の交渉の「¥◯◯まで出すから」と同じ抜け)。
 # 落札のひとことは、金額のすぐ後ろの「まで」(ai._AMOUNT_UP_TO)も見る。実況の「¥◯◯まで競り上がった」はふつうの言い方なので、実況では見ない
-WINNER_LIMIT_WORDS = ("出せ", "払え", "余裕", "限界", "精一杯", "ギリギリ", "ぎりぎり", "予算", "財布", "まだ上", "まだ出", "まだ払")
+# 「全力」は 1 対 1 の交渉の検査(ai.py)と同じく、その金額が限度の近くだと匂わせる言い方として扱う(2026-12-12 の本物の Gemini で
+# 「全力で勝ちにいったにゃ!」が落札のひとことに出た)
+WINNER_LIMIT_WORDS = ("出せ", "払え", "余裕", "限界", "精一杯", "ギリギリ", "ぎりぎり", "予算", "財布", "まだ上", "まだ出", "まだ払",
+                      "全力")
 LINE_CHARS, LINE_CHARS_LIMIT = 40, 60
 COMMENTARY_CHARS_LIMIT = 80
 PITCH_CHARS_LIMIT = 220
@@ -48,6 +51,10 @@ PERSONA_LABELS = {"standard": "標準(丁寧なフリマの口調)", "osaka": "�
 # キャラ = だれの声か(口調)、戦略 = どう振る舞うか(強気に出るか、手の内を隠すか)。組み合わせて使う
 STRATEGIES = ("aggressive", "normal", "cautious")
 DEFAULT_STRATEGY = "normal"
+# 戦略は手の内(部屋の GET の参加者一覧にも出さない)。会場のみんなが見る実況では、戦略の名前と言い換えを使わない
+# (2026-12-12 の本物の Gemini で「最後は見事な攻めを見せた、ゆい様が」と落札者の戦略を言った)。
+# 本人のひとこと(line)は本人が選んだ演出なので見ない
+STRATEGY_WORDS = ("攻め", "控えめ", "ひかえめ", "戦略", "作戦", "強気", "弱気", "慎重", "手の内", "様子見", "アグレッシブ")
 STRATEGY_LABELS = {
     "aggressive": "攻め(序盤から強気。勝ちに行く宣言や、威勢のいい言い回し)",
     "normal": "ふつう(自然体)",
@@ -234,7 +241,8 @@ def generate_auction_lines(title: str, events: list[dict], outcome: str, final_p
         "strategy は参加者が選んだ戦略で、口調(character)はそのままに振る舞いだけを変える。"
         "攻め=序盤で降りる人も強気で威勢がいい(「まだ本気を出してない!」のような負けん気)。"
         "控えめ=手の内を明かさない、含みのある静かな言い回し(「今日は様子見にしておきます」など)。ふつう=自然体。\n"
-        "実況は、攻めの参加者がいれば序盤から強気の勢いを、控えめの参加者がいれば読み合いの静けさを伝えてよい。\n"
+        "実況では、だれかの戦略(攻め・ふつう・控えめ)にも、その言い換え(強気・慎重・手の内・様子見など)にも触れない。"
+        "戦略は本人にしか見えない手の内なので、実況は値段の動きと会場の盛り上がりだけを伝える。\n"
         "実況(commentary)は2行(各60字以内)で、会場を盛り上げる。\n"
         "禁止:下に無い金額を書く・だれかの上限を推測して書く・人を傷つける言葉。金額を書くなら price の値か落札額だけ。\n"
         "実況とひとことでは、落札額の決まり方・だれかの上限・最低落札価格には触れない(「上限」「最低落札」という言葉を使わない。"
@@ -264,6 +272,11 @@ def _has_ng(text: str) -> bool:
     return any(w in plain for w in LINE_NG_WORDS)
 
 
+def _names_strategy(text: str) -> bool:
+    plain = unicodedata.normalize("NFKC", text)
+    return any(w in plain for w in STRATEGY_WORDS)
+
+
 def _hints_winner_limit(text: str, up_to: bool) -> bool:
     plain = unicodedata.normalize("NFKC", text)
     return any(w in plain for w in WINNER_LIMIT_WORDS) or (up_to and _AMOUNT_UP_TO.search(plain) is not None)
@@ -286,7 +299,7 @@ def _valid(data: dict | None, speaking: list[dict], allowed: set[int]) -> tuple[
     commentary = [_clean(c) for c in data["commentary"]]
     if set(lines) != want or len(commentary) != 2 or any(not c or len(c) > COMMENTARY_CHARS_LIMIT
                                                           or not _amounts_ok(c, allowed) or check_rules(c) or _has_ng(c)
-                                                          or _hints_winner_limit(c, up_to=False)
+                                                          or _hints_winner_limit(c, up_to=False) or _names_strategy(c)
                                                           for c in commentary):
         return None
     return lines, commentary

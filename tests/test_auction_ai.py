@@ -197,11 +197,50 @@ def test_winner_line_or_commentary_hinting_the_winner_could_pay_more_falls_back(
         ("落札や、余裕やったわ", "おめでとう", False),
         ("やったで、落札や", "ふうたさんはまだ払える余裕がありそう", False),
         ("やったで、落札や", "ふうたさんの予算にはまだ余裕", False),
+        ("全力で勝ちにいったで、落札や", "おめでとう", False),  # 「全力」は 1 対 1 の交渉と同じく、限度の近くを匂わせる言い方
+        ("やったで、落札や", "ふうたさんが全力で競り勝ちました", False),
     ]:
         def answer(_, sold_line=sold_line, commentary=commentary):
             return {"lines": [{"i": i, "line": sold_line if i == sold_i else "ええ勝負やった"} for i in _speaking(_result())],
                     "commentary": [commentary, "おめでとう"]}
         assert (_lines(monkeypatch, answer)[1][2] == "gemini") is ok, (sold_line, commentary)
+
+
+def test_commentary_naming_a_strategy_falls_back(monkeypatch):
+    """戦略は手の内(部屋の GET の参加者一覧にも出さない)。会場のみんなが見る実況で、だれかの戦略の名前や言い換えを言ったら定型文。
+    本人のひとことの口調に戦略がにじむのは、そのまま使う(本人が選んだ演出なので)。"""
+    r = _result()
+    sold_i = next(i for i, e in enumerate(r["events"]) if e["kind"] == "sold")
+    for sold_line, commentary, ok in [
+        ("やったで、落札や", "白熱の競り、決着です!", True),
+        ("狙いどおりや、落札や", "白熱の競り、決着です!", True),  # 本人のひとことの口調は通す
+        ("やったで、落札や", "最後は見事な攻めを見せた、ふうたさんが落札です!", False),
+        ("やったで、落札や", "強気な攻防と静かな読み合いが交錯しました!", False),
+        ("やったで、落札や", "控えめな作戦が実を結びました!", False),
+        ("やったで、落札や", "ふうたさんの戦略が光りました!", False),
+        ("やったで、落札や", "手の内を見せないまま、ふうたさんが落札!", False),
+    ]:
+        def answer(_, sold_line=sold_line, commentary=commentary):
+            return {"lines": [{"i": i, "line": sold_line if i == sold_i else "ええ勝負やった"} for i in _speaking(_result())],
+                    "commentary": [commentary, "おめでとう"]}
+        assert (_lines(monkeypatch, answer)[1][2] == "gemini") is ok, (sold_line, commentary)
+
+
+def test_prompt_tells_gemini_not_to_name_strategies_in_commentary(monkeypatch):
+    """Gemini への指示でも、実況で戦略に触れないように言う(検査で落とすだけだと定型文が増えるため)。"""
+    prompts = []
+    _lines(monkeypatch, lambda prompt: prompts.append(prompt))
+    assert "実況では、だれかの戦略" in prompts[0]
+    assert "実況は、攻めの参加者がいれば" not in prompts[0]
+
+
+def test_fallback_commentary_never_names_a_strategy():
+    """定型文の実況も、戦略の言葉を含まない(Gemini の返事と同じ検査を通る)。"""
+    r = _result()
+    for strategies in ({}, {"b1": "aggressive", "b2": "cautious", "b3": "normal"}):
+        _, commentary, _ = auction_ai.fallback_auction_lines("カメラ", r["events"], r["outcome"], r["final_price"],
+                                                             r["winner_nickname"], strategies=strategies)
+        assert not any(auction_ai._names_strategy(c) for c in commentary), commentary
 
 
 def test_new_persona_and_strategy_combine_in_fallback_lines():
